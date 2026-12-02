@@ -438,7 +438,7 @@
       // Shift-click / Drag-Select Range on Rows
       this.container.addEventListener('mousedown', (e) => {
         const row = e.target.closest('.bindable-row');
-        if (!row || e.target.closest('input') || e.target.closest('select') || e.target.closest('button')) return;
+        if (!row || e.target.closest('input') || e.target.closest('select') || e.target.closest('button') || e.target.closest('.bindable-drag-handle')) return;
         const idx = parseInt(row.getAttribute('data-index'), 10);
 
         if (e.shiftKey && this.selectionAnchorIndex !== null) {
