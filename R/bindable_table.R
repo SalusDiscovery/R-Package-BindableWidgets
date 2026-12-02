@@ -257,11 +257,26 @@ coerce_bindable_table_payload <- function(payload) {
       return(normalize_bindable_table_data(payload))
     }
 
+    # If payload is a named list (e.g. column-major table or accidentally nested settings list)
+    if (!is.null(names(payload)) && any(nzchar(names(payload)))) {
+      # Column-major data.frame-like list: all elements are atomic vectors of the same length
+      if (all(vapply(payload, is.atomic, logical(1)))) {
+        lens <- lengths(payload)
+        if (length(unique(lens)) == 1L) {
+          return(normalize_bindable_table_data(data.table::as.data.table(payload)))
+        }
+      }
+      warning("Ignoring non-tabular named list payload in coerce_bindable_table_payload")
+      return(normalize_bindable_table_data(NULL))
+    }
+
     cleaned_rows <- lapply(payload, function(row) {
+      if (!is.list(row)) return(NULL)
       lapply(row, function(val) {
         if (is.null(val) || length(val) == 0) NA else val
       })
     })
+    cleaned_rows <- Filter(Negate(is.null), cleaned_rows)
 
     dt <- tryCatch({
       data.table::rbindlist(cleaned_rows, fill = TRUE, use.names = TRUE)

@@ -210,20 +210,23 @@ load_settings <- function(session, settings, file_path, input_types = NULL) {
   for (id in registered_ids) {
     if (!is.null(lst[[id]])) {
       val <- lst[[id]]
-      settings[[id]] <- val
-
       type <- types[[id]] %||% "text"
-      switch(
-        type,
-        "numeric"         = shiny::updateNumericInput(session, id, value = as.numeric(val)),
-        "text"            = shiny::updateTextInput(session, id, value = as.character(val)),
-        "checkbox"        = shiny::updateCheckboxInput(session, id, value = as.logical(val)),
-        "select"          = shiny::updateSelectInput(session, id, selected = val),
-        "select-multiple" = shiny::updateSelectInput(session, id, selected = val),
-        "slider"          = shiny::updateSliderInput(session, id, value = as.numeric(val)),
-        "table"           = updateBindableTableInput(session, id, value = coerce_bindable_table_payload(val)),
-        "bindable_table"  = updateBindableTableInput(session, id, value = coerce_bindable_table_payload(val))
-      )
+      if (type %in% c("table", "bindable_table")) {
+        coerced <- coerce_bindable_table_payload(val)
+        settings[[id]] <- coerced
+        updateBindableTableInput(session, id, value = coerced)
+      } else {
+        settings[[id]] <- val
+        switch(
+          type,
+          "numeric"         = shiny::updateNumericInput(session, id, value = as.numeric(val)),
+          "text"            = shiny::updateTextInput(session, id, value = as.character(val)),
+          "checkbox"        = shiny::updateCheckboxInput(session, id, value = as.logical(val)),
+          "select"          = shiny::updateSelectInput(session, id, selected = val),
+          "select-multiple" = shiny::updateSelectInput(session, id, selected = val),
+          "slider"          = shiny::updateSliderInput(session, id, value = as.numeric(val))
+        )
+      }
     } else {
       missing_settings <- c(missing_settings, id)
       warning(paste("Missing setting in loaded configuration file:", id))
