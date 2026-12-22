@@ -238,13 +238,15 @@ server <- function(input, output, session) {
 shinyApp(ui, server)
 ```
 
-### Example 2: Custom `validate_fun` Return Modes, `"clamp"` Shorthand & Open Bounds
+### Example 2: Custom `validate_fun` Forms, `"clamp"` Shorthand & Open Bounds
 
-`validate_fun(x)` supports returning:
-- `TRUE`: accept `x` as entered.
-- `FALSE` or `"Custom error message"`: reject and restore previous valid value (or `fallback`).
-- `bw_adjusted(new_val, message = ...)` or (for numeric inputs) a replacement number: update widget + `settings` to `new_val` (set `notify_on_correction = TRUE` to show a warning toast whenever the value is automatically corrected or clamped; default `FALSE` updates silently).
-- `"clamp"`: automatically clamp numeric inputs (or numeric table columns) to `min`/`max` using `eps` (defaulting to `step`) and auto-select `invalid_action = "clamp"`.
+| `validate_fun` value | Meaning | Applies to |
+| :--- | :--- | :--- |
+| `NULL` (default) | Declarative bounds/regex only (`min`, `max`, `allow_na`, `allow_empty`, `pattern`, `choices`, `columns`) | All widgets |
+| `"clamp"` | Built-in keyword shorthand; clamps numeric inputs/table columns to `min`/`max` using `eps` (or `step`) and sets `invalid_action = "clamp"` | `numericInput2()`, `sliderInput2()`, `bindableTableInput()`, `bw_rule()`, `validate_input()` |
+| `bw_clamp(...)` / `bw_range(...)` | Helper factories returning clamping or strict open/closed range closures | Numeric / slider / `bw_rule()` |
+| `bw_rule(...)` | Prebuilt declarative rule bundle | All `*Input2()` / `validate_input()` |
+| `function(x)` | Custom R validator returning `TRUE`, `FALSE` or `"error message"` (string rejection), `bw_adjusted(new_val, message = ...)` (rewrite value + optional toast if `notify_on_correction = TRUE`), or (numeric) a finite replacement number | All widgets (`x` is the coerced scalar or `data.table`) |
 
 ```r
 # Open lower bound (> 0) up to 80 using shorthand clamping

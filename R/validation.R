@@ -323,14 +323,19 @@ bw_range <- function(min = -Inf,
 #' @param allow_empty Logical or \code{NULL}; for text/select inputs, set \code{FALSE} to disallow blank values.
 #' @param pattern Optional regular expression string required for non-empty text values.
 #' @param choices Optional character vector of allowed values (e.g. for static select validation).
-#' @param validate_fun Optional custom R function \code{function(x)} returning \code{TRUE} (accept),
-#'   \code{FALSE} or an error string (reject), \code{\link{bw_adjusted}()} (replace), or—for numeric
-#'   widgets—a finite replacement number.
+#' @param columns Optional named list of per-column validation specs (used by
+#'   \code{\link{bindableTableInput}()}).
+#' @param validate_fun Optional validation specification: \code{NULL} (declarative checks only),
+#'   \code{"clamp"} (auto-clamp numeric bounds or table columns using \code{eps}), or a custom
+#'   R validator \code{function(x)} returning \code{TRUE}, \code{FALSE} or an error string,
+#'   \code{\link{bw_adjusted}()}, or (for numeric widgets) a finite replacement number. Helpers
+#'   \code{\link{bw_clamp}()} and \code{\link{bw_range}()} are provided for convenience.
 #' @param message Optional override error message displayed on failure.
 #' @param fallback Default recovery value used when no valid previous value has been cached (e.g. \code{0}).
 #' @param invalid_action Recovery behavior on invalid input: \code{"modal"} (popup + revert to cached
-#'   previous valid or fallback), \code{"notify"} (toast + revert), \code{"revert"} (silent revert), or
-#'   \code{"clamp"} (clamp numeric bounds).
+#'   previous valid or fallback), \code{"notify"} (toast + revert), \code{"revert"} (silent revert),
+#'   \code{"clamp"} (clamp numeric bounds), or \code{"none"} (opt out).
+#' @param eps Optional positive tolerance (\code{> 0}) used when clamping open bounds (e.g. \code{">0"}).
 #' @param notify_on_correction Logical; if \code{TRUE}, show a notification when \code{validate_fun} adjusts
 #'   a value to a replacement value (default \code{FALSE}).
 #' @param on_invalid Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list
@@ -364,20 +369,39 @@ bw_rule <- function(min = NULL,
                     updateOn = NULL,
                     debounce_ms = NULL,
                     label = NULL) {
-  if (!is.null(validate_fun) && !is.function(validate_fun)) {
-    stop("`validate_fun` must be a function or NULL.", call. = FALSE)
+  debounce_ms <- .validate_debounce_ms(debounce_ms)
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive, side = "max")
+  resolved_eps <- if (!is.null(eps)) .resolve_eps(eps) else NULL
+
+  is_clamp_shorthand <- is.character(validate_fun) && length(validate_fun) == 1L &&
+    identical(tolower(trimws(validate_fun)), "clamp")
+  if (is_clamp_shorthand) {
+    if (!is.null(columns)) {
+      validate_fun <- NULL
+      if (is.null(invalid_action)) invalid_action <- "clamp"
+    } else {
+      validate_fun <- bw_clamp(
+        min = if (!is.null(min_spec)) min_spec$value else -Inf,
+        max = if (!is.null(max_spec)) max_spec$value else Inf,
+        min_inclusive = if (!is.null(min_spec)) min_spec$inclusive else isTRUE(min_inclusive),
+        max_inclusive = if (!is.null(max_spec)) max_spec$inclusive else isTRUE(max_inclusive),
+        eps = resolved_eps
+      )
+      if (is.null(invalid_action)) invalid_action <- "clamp"
+    }
+  } else if (inherits(validate_fun, "bw_clamping_fun")) {
+    if (is.null(invalid_action)) invalid_action <- "clamp"
+  } else if (!is.null(validate_fun) && !is.function(validate_fun)) {
+    stop('`validate_fun` must be a function, "clamp", or NULL.', call. = FALSE)
   }
+
   if (!is.null(on_invalid) && !is.function(on_invalid)) {
     stop("`on_invalid` must be a function or NULL.", call. = FALSE)
   }
   if (!is.null(invalid_action)) {
     invalid_action <- match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "none", "ignore"))
   }
-
-  debounce_ms <- .validate_debounce_ms(debounce_ms)
-  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")
-  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive, side = "max")
-  resolved_eps <- if (!is.null(eps)) .resolve_eps(eps) else NULL
 
   structure(
     list(
@@ -1185,9 +1209,11 @@ validate_settings <- function(values,
 #'   masks \code{\link[shiny:validate]{shiny::validate()}}.
 #'
 #' @param widget A Shiny UI input tag (e.g., from \code{shiny::numericInput()} or \code{\link{numericInput2}()}).
-#' @param validate_fun Optional validation function \code{function(x)} returning \code{TRUE},
-#'   \code{FALSE} or an error string, \code{\link{bw_adjusted}()}, or (for numeric widgets) a
-#'   replacement number. Also accepts a \code{\link{bw_rule}()} object.
+#' @param validate_fun Optional validation rule: \code{NULL} (declarative checks only),
+#'   \code{"clamp"} (auto-clamp numeric bounds using \code{eps} or widget \code{step}), a
+#'   \code{\link{bw_rule}()} object, or a custom R validator \code{function(x)} returning
+#'   \code{TRUE}, \code{FALSE} or a character error message, \code{\link{bw_adjusted}()}, or
+#'   (for numeric widgets) a replacement number (see \code{\link{bw_clamp}()} and \code{\link{bw_range}()}).
 #' @param trigger Commit trigger: \code{"blur"} (Enter, Tab, or click-away; alias
 #'   \code{"tab_enter_blur"}) or \code{"change"}. Defaults to \code{"blur"}.
 #' @param debounce_ms Optional custom debounce delay (ms) for numeric, text, and slider widgets

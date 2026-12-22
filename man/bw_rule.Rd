@@ -46,17 +46,24 @@ bw_rule(
 
 \item{choices}{Optional character vector of allowed values (e.g. for static select validation).}
 
-\item{validate_fun}{Optional custom R function \code{function(x)} returning \code{TRUE} (accept),
-\code{FALSE} or an error string (reject), \code{\link{bw_adjusted}()} (replace), or—for numeric
-widgets—a finite replacement number.}
+\item{columns}{Optional named list of per-column validation specs (used by
+\code{\link{bindableTableInput}()}).}
+
+\item{validate_fun}{Optional validation specification: \code{NULL} (declarative checks only),
+\code{"clamp"} (auto-clamp numeric bounds or table columns using \code{eps}), or a custom
+R validator \code{function(x)} returning \code{TRUE}, \code{FALSE} or an error string,
+\code{\link{bw_adjusted}()}, or (for numeric widgets) a finite replacement number. Helpers
+\code{\link{bw_clamp}()} and \code{\link{bw_range}()} are provided for convenience.}
 
 \item{message}{Optional override error message displayed on failure.}
 
 \item{fallback}{Default recovery value used when no valid previous value has been cached (e.g. \code{0}).}
 
 \item{invalid_action}{Recovery behavior on invalid input: \code{"modal"} (popup + revert to cached
-previous valid or fallback), \code{"notify"} (toast + revert), \code{"revert"} (silent revert), or
-\code{"clamp"} (clamp numeric bounds).}
+previous valid or fallback), \code{"notify"} (toast + revert), \code{"revert"} (silent revert),
+\code{"clamp"} (clamp numeric bounds), or \code{"none"} (opt out).}
+
+\item{eps}{Optional positive tolerance (\code{> 0}) used when clamping open bounds (e.g. \code{">0"}).}
 
 \item{notify_on_correction}{Logical; if \code{TRUE}, show a notification when \code{validate_fun} adjusts
 a value to a replacement value (default \code{FALSE}).}

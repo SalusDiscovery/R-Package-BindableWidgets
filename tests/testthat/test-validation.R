@@ -380,5 +380,21 @@ test_that("unconstrained checkboxInput2, selectInput2, and textInput2 register c
                             step = 0.5, validate_fun = "clamp", notify_on_correction = TRUE)
   expect_true(grepl('data-bw-notify-adjust="1"', as.character(num_corr), fixed = TRUE))
   expect_true(isTRUE(get_registered_rules()$num_corr$notify_on_correction))
+
+  # bw_rule() accepts validate_fun = "clamp" for both numeric rules and table column rules
+  r_clamp <- bw_rule(min = ">0", max = 10, eps = 0.5, validate_fun = "clamp")
+  expect_equal(r_clamp$invalid_action, "clamp")
+  expect_equal(validate_value(r_clamp, 0)$value, 0.5)
+  expect_true(validate_value(r_clamp, 0.01)$ok)
+
+  r_tbl_clamp <- bw_rule(
+    columns = list(position = list(type = "numeric", min = 0, max = 100)),
+    validate_fun = "clamp"
+  )
+  expect_equal(r_tbl_clamp$invalid_action, "clamp")
+  tbl_res <- validate_value(r_tbl_clamp, data.frame(position = c(-5, 120)), type = "table")
+  expect_true(tbl_res$ok)
+  expect_equal(tbl_res$value$position, c(0, 100))
+
   clear_registry()
 })

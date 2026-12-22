@@ -20,9 +20,21 @@
 #'   configs that should be validated without entering assay parameter presets.
 #' @param validate Logical; if `TRUE` (default), validate against `min`/`max`, finiteness,
 #'   and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].
-#' @param validate_fun Optional custom R validator `function(x)` returning `TRUE`,
-#'   `FALSE` or an error string, [bw_adjusted()], or a replacement number. Helpers such
-#'   as [bw_clamp()] and [bw_range()] are provided for convenience.
+#' @param validate_fun Optional validator controlling how values are checked or adjusted.
+#'   Accepts four forms:
+#'   \itemize{
+#'     \item \code{NULL} (default): enforce declarative constraints (\code{min}, \code{max},
+#'       \code{allow_na}, \code{allow_empty}, \code{pattern}, \code{choices}, \code{columns}).
+#'     \item \code{"clamp"} (built-in text keyword): automatically clamps numeric inputs or
+#'       numeric table columns to \code{min}/\code{max} using \code{eps} (defaulting to
+#'       \code{step}) and defaults \code{invalid_action = "clamp"}.
+#'     \item A \code{\link{bw_rule}()} object: reuses a pre-built rule bundle.
+#'     \item A custom R \code{function(x)} (including helpers \code{\link{bw_clamp}()} and
+#'       \code{\link{bw_range}()}) returning \code{TRUE} (accept), \code{FALSE} or an error text
+#'       string such as \code{"Must be even."} (reject with that message),
+#'       \code{\link{bw_adjusted}(new_val, message = ...)} (accept and rewrite to \code{new_val}),
+#'       or (for numeric/slider inputs) a finite replacement number.
+#'   }
 #' @param updateOn Commit trigger: `"change"` (default) or `"blur"` (commit only on
 #'   `Enter`, `Tab`, or moving focus out of the field).
 #' @param debounce_ms Optional custom debounce delay in milliseconds (e.g. `800`, or `0` for
@@ -166,10 +178,24 @@ numericInput2 <- function(inputId,
 #'
 #' @examples
 #' if (interactive()) {
+#'   # 1. Declarative regex & non-empty validation
 #'   textInput2(
 #'     "sample_id", "Sample ID", value = "S001",
 #'     allow_empty = FALSE, pattern = "^[A-Za-z0-9_-]+$",
 #'     updateOn = "blur", invalid_action = "modal"
+#'   )
+#'
+#'   # 2. Custom validator rejecting whitespace errors or cleaning text via bw_adjusted()
+#'   textInput2(
+#'     "operator_name", "Operator", value = "Alice",
+#'     updateOn = "blur",
+#'     notify_on_correction = TRUE,
+#'     validate_fun = function(x) {
+#'       cleaned <- trimws(x)
+#'       if (!nzchar(cleaned)) return("Operator name cannot be blank.")
+#'       if (!identical(cleaned, x)) return(bw_adjusted(cleaned, "Trimmed outer spaces."))
+#'       TRUE
+#'     }
 #'   )
 #' }
 textInput2 <- function(inputId,

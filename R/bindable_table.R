@@ -15,7 +15,7 @@
 #'     \item \code{min}, \code{max}: Numeric or open string constraints (e.g. \code{">0"}, \code{"<100"}) for numeric columns.
 #'     \item \code{min_inclusive}, \code{max_inclusive}: Logical endpoint inclusivity overrides.
 #'     \item \code{allow_na}, \code{allow_empty}, \code{pattern}: Optional empty/regex validation constraints.
-#'     \item \code{eps}, \code{step}, \code{validate_fun}, \code{invalid_action}: Optional per-column clamping/step settings.
+#'     \item \code{eps}, \code{step}, \code{validate_fun}, \code{invalid_action}: Optional per-column clamping/step settings (\code{validate_fun = "clamp"} or \code{invalid_action = "clamp"} clamps numeric cells to column bounds; table-level \code{validate_fun(df)} receives the coerced \code{data.table}).
 #'     \item \code{width}: Optional CSS width for the column (e.g. \code{"100px"}).
 #'   }
 #' @param data Initial data as a \code{data.frame} or \code{data.table}.

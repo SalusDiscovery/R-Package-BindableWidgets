@@ -33,9 +33,11 @@ validate_input(
 \arguments{
 \item{widget}{A Shiny UI input tag (e.g., from \code{shiny::numericInput()} or \code{\link{numericInput2}()}).}
 
-\item{validate_fun}{Optional validation function \code{function(x)} returning \code{TRUE},
-\code{FALSE} or an error string, \code{\link{bw_adjusted}()}, or (for numeric widgets) a
-replacement number. Also accepts a \code{\link{bw_rule}()} object.}
+\item{validate_fun}{Optional validation rule: \code{NULL} (declarative checks only),
+\code{"clamp"} (auto-clamp numeric bounds using \code{eps} or widget \code{step}), a
+\code{\link{bw_rule}()} object, or a custom R validator \code{function(x)} returning
+\code{TRUE}, \code{FALSE} or a character error message, \code{\link{bw_adjusted}()}, or
+(for numeric widgets) a replacement number (see \code{\link{bw_clamp}()} and \code{\link{bw_range}()}).}
 
 \item{trigger}{Commit trigger: \code{"blur"} (Enter, Tab, or click-away; alias
 \code{"tab_enter_blur"}) or \code{"change"}. Defaults to \code{"blur"}.}

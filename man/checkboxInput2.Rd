@@ -43,9 +43,21 @@ configs that should be validated without entering assay parameter presets.}
 \item{validate}{Logical; if `TRUE` (default), validate against `min`/`max`, finiteness,
 and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].}
 
-\item{validate_fun}{Optional custom R validator `function(x)` returning `TRUE`,
-`FALSE` or an error string, [bw_adjusted()], or a replacement number. Helpers such
-as [bw_clamp()] and [bw_range()] are provided for convenience.}
+\item{validate_fun}{Optional validator controlling how values are checked or adjusted.
+Accepts four forms:
+\itemize{
+  \item \code{NULL} (default): enforce declarative constraints (\code{min}, \code{max},
+    \code{allow_na}, \code{allow_empty}, \code{pattern}, \code{choices}, \code{columns}).
+  \item \code{"clamp"} (built-in text keyword): automatically clamps numeric inputs or
+    numeric table columns to \code{min}/\code{max} using \code{eps} (defaulting to
+    \code{step}) and defaults \code{invalid_action = "clamp"}.
+  \item A \code{\link{bw_rule}()} object: reuses a pre-built rule bundle.
+  \item A custom R \code{function(x)} (including helpers \code{\link{bw_clamp}()} and
+    \code{\link{bw_range}()}) returning \code{TRUE} (accept), \code{FALSE} or an error text
+    string such as \code{"Must be even."} (reject with that message),
+    \code{\link{bw_adjusted}(new_val, message = ...)} (accept and rewrite to \code{new_val}),
+    or (for numeric/slider inputs) a finite replacement number.
+}}
 
 \item{fallback}{Recovery value used if invalid input occurs before any prior valid
 value has been cached (defaults to `value`, or set e.g. `0`).}
