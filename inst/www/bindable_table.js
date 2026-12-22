@@ -26,6 +26,16 @@
 
       this.schema = schemaScript ? JSON.parse(schemaScript.textContent) : {};
       this.rows = dataScript ? this.normalizeRows(JSON.parse(dataScript.textContent)) : [];
+      this.lastValidRows = this.rows.map(r => Object.assign({}, r));
+
+      this.validateEnabled = element.getAttribute('data-bw-validate') !== '0';
+      this.tableLabel = element.getAttribute('data-bw-label') || this.id || 'Table';
+      this.invalidAction = element.getAttribute('data-bw-invalid-action') || 'modal';
+      this.updateOn = element.getAttribute('data-bw-update-on') || 'change';
+      const rawDeb = element.getAttribute('data-bw-debounce-ms');
+      this.debounceMs = (rawDeb !== null && rawDeb !== '' && Number.isFinite(Number(rawDeb))) ? Math.max(0, Number(rawDeb)) : null;
+      this.notifyAdjust = element.getAttribute('data-bw-notify-adjust') === '1';
+      this.debounceTimers = new WeakMap();
 
       this.selectedIndices = new Set();
       this.dragStartIndex = null;
@@ -462,7 +472,100 @@
         }
       });
 
-      // Inline Cell Editing (use-toggle, text, number, select)
+      // Inline Cell & Repeat Count Editing with Validation, Caching, and Timing Control
+      const commitCell = (target, fromInput) => {
+        if (target.classList.contains('bindable-repeat-input')) {
+          const gid = target.getAttribute('data-group-id');
+          const rawStr = String(target.value || '').trim();
+          const numReps = parseInt(rawStr, 10);
+          if (fromInput) {
+            if (!this.validateEnabled || (Number.isFinite(numReps) && numReps >= 1 && numReps <= 999)) {
+              const targetGid = parseInt(gid, 10);
+              for (const r of this.rows) {
+                if (r._group_id === targetGid || String(r._group_id) === String(gid)) {
+                  r._repeats = Math.max(1, numReps || 1);
+                }
+              }
+              this.updateToolbarState();
+              this.notifyShiny();
+            }
+            return;
+          }
+          if (this.validateEnabled && (!Number.isFinite(numReps) || numReps < 1 || numReps > 999)) {
+            if (this.invalidAction !== 'clamp') {
+              const prevRow = this.lastValidRows.find(r => String(r._group_id) === String(gid));
+              const fallbackReps = prevRow ? Math.max(1, parseInt(prevRow._repeats, 10) || 1) : 1;
+              target.value = fallbackReps;
+              this.emitInvalid(`${this.tableLabel} (Repeats)`, rawStr || 'NA', fallbackReps, 'Repeat count must be between 1 and 999.');
+              return;
+            }
+          }
+          const reps = Math.max(1, Math.min(999, parseInt(target.value, 10) || 1));
+          target.value = reps;
+          const targetGid = parseInt(gid, 10);
+          for (const r of this.rows) {
+            if (r._group_id === targetGid || String(r._group_id) === String(gid)) {
+              r._repeats = reps;
+            }
+          }
+          this.updateToolbarState();
+          this.notifyShiny();
+          return;
+        }
+
+        if (!target.classList.contains('bindable-input')) return;
+        const idx = parseInt(target.getAttribute('data-index'), 10);
+        const col = target.getAttribute('data-col');
+        if (!this.rows[idx]) return;
+
+        const colDef = this.schema[col] || {};
+        const vRes = this.validateCell(idx, col, colDef, target);
+        if (vRes.ok) {
+          this.rows[idx][col] = vRes.value;
+          if (vRes.adjusted) {
+            target.value = vRes.value;
+            this.emitAdjusted(`${this.tableLabel}: ${colDef.name || col} (Row ${idx + 1})`, vRes.raw, vRes.value);
+          }
+          this.updateToolbarState();
+          this.notifyShiny();
+          return;
+        }
+
+        if (fromInput && this.debounceMs === null) {
+          return;
+        }
+
+        const cachedRow = this.lastValidRows[idx] || {};
+        const resetVal = cachedRow[col] !== undefined ? cachedRow[col] : (colDef.default !== undefined ? colDef.default : '');
+        this.rows[idx][col] = resetVal;
+        target.value = colDef.type === 'numeric' ? Number(resetVal) : String(resetVal || '');
+        this.emitInvalid(`${this.tableLabel}: ${colDef.name || col} (Row ${idx + 1})`, vRes.raw, resetVal, vRes.reason);
+      };
+
+      const clearCellTimer = (target) => {
+        const t = this.debounceTimers.get(target);
+        if (t) {
+          clearTimeout(t);
+          this.debounceTimers.delete(target);
+        }
+      };
+
+      this.container.addEventListener('keydown', (e) => {
+        const target = e.target;
+        if (!target || (!target.classList.contains('bindable-input') && !target.classList.contains('bindable-repeat-input'))) return;
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        clearCellTimer(target);
+        commitCell(target, false);
+      });
+
+      this.container.addEventListener('blur', (e) => {
+        const target = e.target;
+        if (!target || (!target.classList.contains('bindable-input') && !target.classList.contains('bindable-repeat-input'))) return;
+        clearCellTimer(target);
+        commitCell(target, false);
+      }, true);
+
       this.container.addEventListener('change', (e) => {
         const target = e.target;
         if (target.classList.contains('bindable-use-toggle')) {
@@ -473,63 +576,30 @@
             this.render();
             this.notifyShiny();
           }
-        } else if (target.classList.contains('bindable-input')) {
-          const idx = parseInt(target.getAttribute('data-index'), 10);
-          const col = target.getAttribute('data-col');
-          if (this.rows[idx]) {
-            const colDef = this.schema[col];
-            if (colDef && colDef.type === 'numeric') {
-              this.rows[idx][col] = Number(target.value);
-            } else {
-              this.rows[idx][col] = target.value;
-            }
-            this.updateToolbarState();
-            this.notifyShiny();
-          }
-        } else if (target.classList.contains('bindable-repeat-input')) {
-          const gid = target.getAttribute('data-group-id');
-          const reps = Math.max(1, parseInt(target.value, 10) || 1);
-          target.value = reps;
-          const targetGid = parseInt(gid, 10);
-          for (const r of this.rows) {
-            if (r._group_id === targetGid || String(r._group_id) === String(gid)) {
-              r._repeats = reps;
-            }
-          }
-          this.updateToolbarState();
-          this.notifyShiny();
+        } else if (target.classList.contains('bindable-input') || target.classList.contains('bindable-repeat-input')) {
+          if (this.updateOn === 'blur' && document.activeElement === target) return;
+          clearCellTimer(target);
+          commitCell(target, false);
         }
       });
 
-      // Immediate reactive updates on spinner arrows (runner buttons) & keystrokes
       this.container.addEventListener('input', (e) => {
         const target = e.target;
-        if (target.classList.contains('bindable-repeat-input')) {
-          const gid = target.getAttribute('data-group-id');
-          const reps = Math.max(1, parseInt(target.value, 10) || 1);
-          const targetGid = parseInt(gid, 10);
-          for (const r of this.rows) {
-            if (r._group_id === targetGid || String(r._group_id) === String(gid)) {
-              r._repeats = reps;
-            }
-          }
-          this.updateToolbarState();
-          this.notifyShiny();
-        } else if (target.classList.contains('bindable-input')) {
-          const idx = parseInt(target.getAttribute('data-index'), 10);
-          const col = target.getAttribute('data-col');
-          if (this.rows[idx]) {
-            const colDef = this.schema[col];
-            if (colDef && colDef.type === 'numeric' && target.value !== '') {
-              const numVal = Number(target.value);
-              if (!isNaN(numVal)) {
-                this.rows[idx][col] = numVal;
-                this.updateToolbarState();
-                this.notifyShiny();
-              }
-            }
-          }
+        if (!target || (!target.classList.contains('bindable-input') && !target.classList.contains('bindable-repeat-input'))) return;
+
+        if (this.debounceMs !== null) {
+          clearCellTimer(target);
+          const timer = setTimeout(() => {
+            this.debounceTimers.delete(target);
+            commitCell(target, false);
+          }, this.debounceMs);
+          this.debounceTimers.set(target, timer);
+          return;
         }
+        if (this.updateOn === 'blur') {
+          return;
+        }
+        commitCell(target, true);
       });
 
       // HTML5 Drag and Drop Row & Group Reordering
@@ -908,6 +978,7 @@
     }
 
     notifyShiny() {
+      this.lastValidRows = this.rows.map(r => Object.assign({}, r));
       if (typeof this.shinyCallback === 'function') {
         this.shinyCallback(true);
       }
@@ -942,9 +1013,107 @@
 
     setValue(newVal) {
       this.rows = this.normalizeRows(newVal);
+      this.lastValidRows = this.rows.map(r => Object.assign({}, r));
       this.selectedIndices.clear();
       this.render();
       this.notifyShiny();
+    }
+
+    validateCell(rowIdx, colId, colDef, target) {
+      const colLabel = `${colDef.name || colId} (Row ${rowIdx + 1})`;
+      const raw = target.value;
+      if (!this.validateEnabled || this.invalidAction === 'none') {
+        return {
+          ok: true,
+          value: colDef.type === 'numeric' ? Number(raw) : raw,
+          raw: raw
+        };
+      }
+
+      if (colDef.type === 'numeric') {
+        const badInput = Boolean(target.validity && target.validity.badInput);
+        if (badInput) {
+          return { ok: false, raw: '<invalid number>', reason: `${colLabel} must be a valid finite number.` };
+        }
+        if (raw === null || raw === undefined || String(raw).trim() === '') {
+          if (colDef.allow_na) return { ok: true, value: null, raw: raw };
+          return { ok: false, raw: 'NA', reason: `${colLabel} cannot be empty.` };
+        }
+        const num = Number(raw);
+        if (!Number.isFinite(num)) {
+          return { ok: false, raw: String(raw), reason: `${colLabel} must be a finite number.` };
+        }
+
+        const minVal = (colDef.min !== undefined && colDef.min !== null && Number.isFinite(Number(colDef.min))) ? Number(colDef.min) : null;
+        const maxVal = (colDef.max !== undefined && colDef.max !== null && Number.isFinite(Number(colDef.max))) ? Number(colDef.max) : null;
+        const minInc = colDef.min_inclusive !== false;
+        const maxInc = colDef.max_inclusive !== false;
+        const action = colDef.invalid_action || this.invalidAction;
+
+        const failMin = minVal !== null && (minInc ? (num < minVal) : (num <= minVal));
+        const failMax = maxVal !== null && (maxInc ? (num > maxVal) : (num >= maxVal));
+        if (failMin || failMax) {
+          if (action === 'clamp') {
+            const eps = (colDef.eps && Number.isFinite(Number(colDef.eps))) ? Number(colDef.eps) : ((colDef.step && Number.isFinite(Number(colDef.step))) ? Number(colDef.step) : 1e-6);
+            let clamped = num;
+            if (failMin) clamped = minInc ? minVal : (minVal + eps);
+            if (failMax) clamped = maxInc ? maxVal : (maxVal - eps);
+            return { ok: true, adjusted: true, value: clamped, raw: String(raw) };
+          }
+          const reason = failMin
+            ? `${colLabel} must be ${minInc ? '>=' : '>'} ${minVal} (got ${raw}).`
+            : `${colLabel} must be ${maxInc ? '<=' : '<'} ${maxVal} (got ${raw}).`;
+          return { ok: false, raw: String(raw), reason: reason };
+        }
+        return { ok: true, value: num, raw: String(raw) };
+      }
+
+      if (colDef.type === 'character') {
+        const strVal = raw === null || raw === undefined ? '' : String(raw);
+        if (colDef.allow_empty === false && strVal.trim() === '') {
+          return { ok: false, raw: strVal, reason: `${colLabel} cannot be empty.` };
+        }
+        if (colDef.pattern && strVal !== '') {
+          try {
+            if (!new RegExp(colDef.pattern).test(strVal)) {
+              return { ok: false, raw: strVal, reason: `${colLabel} does not match the required format.` };
+            }
+          } catch (e) {}
+        }
+        return { ok: true, value: strVal, raw: strVal };
+      }
+
+      return { ok: true, value: raw, raw: raw };
+    }
+
+    emitInvalid(label, rawValue, resetValue, reason) {
+      if (window.Shiny && typeof window.Shiny.setInputValue === 'function') {
+        window.Shiny.setInputValue('__bw_client_invalid', {
+          id: this.id,
+          label: label,
+          raw_value: rawValue,
+          reset_value: resetValue,
+          reason: reason,
+          action: this.invalidAction,
+          nonce: String(Date.now()) + '_' + String(Math.random())
+        }, { priority: 'event' });
+      } else if (this.invalidAction === 'modal' || this.invalidAction === 'notify') {
+        window.alert(`${reason} Restored to ${resetValue}.`);
+      }
+    }
+
+    emitAdjusted(label, rawValue, adjustedValue) {
+      if (!this.notifyAdjust) return;
+      if (window.Shiny && typeof window.Shiny.setInputValue === 'function') {
+        window.Shiny.setInputValue('__bw_client_adjusted', {
+          id: this.id,
+          label: label,
+          raw_value: rawValue,
+          adjusted_value: adjustedValue,
+          reason: `Adjusted ${label} from ${rawValue} to ${adjustedValue}.`,
+          nonce: String(Date.now()) + '_' + String(Math.random())
+        }, { priority: 'event' });
+      }
     }
 
     escapeHtml(str) {

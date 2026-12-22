@@ -226,7 +226,7 @@ load_settings <- function(session,
       is_val <- isTRUE(validate) && isTRUE(validators[[id]] %||% TRUE) && !is.null(wrule)
 
       final_val <- val
-      if (is_val && !(type %in% c("table", "bindable_table"))) {
+      if (is_val) {
         res <- validate_value(wrule, val, meta = wmeta, type = type)
         if (!isTRUE(res$ok)) {
           current_setting <- if (inherits(settings, "reactivevalues")) {

@@ -15,7 +15,20 @@ bindableTableInput(
   subgroups = character(0),
   width = "100\%",
   height = NULL,
-  ...
+  ...,
+  bind = TRUE,
+  validate = TRUE,
+  validate_fun = NULL,
+  updateOn = c("change", "blur"),
+  debounce_ms = NULL,
+  eps = NULL,
+  fallback = NULL,
+  invalid_action = c("modal", "notify", "revert", "clamp", "none"),
+  notify_on_adjust = FALSE,
+  on_invalid = NULL,
+  message = NULL,
+  tooltip = NULL,
+  help = NULL
 )
 }
 \arguments{
@@ -23,12 +36,15 @@ bindableTableInput(
 
 \item{label}{Optional display label for the control.}
 
-\item{columns}{Named list describing the column specifications. Each entry should specify:
+\item{columns}{Named list describing the column specifications. Each entry may specify:
 \itemize{
   \item \code{name}: Display header label.
-  \item \code{type}: Type definition (e.g. \code{logical(0)}, \code{numeric(0)}, \code{character(0)}).
-  \item \code{default}: Default value for newly inserted rows.
-  \item \code{min}, \code{max}, \code{step}: Optional constraints for numeric columns.
+  \item \code{type}: Type definition (e.g. \code{logical(0)}, \code{numeric(0)}, \code{character(0)}, or string equivalents).
+  \item \code{default}: Default value for newly inserted rows and recovery fallback.
+  \item \code{min}, \code{max}: Numeric or open string constraints (e.g. \code{">0"}, \code{"<100"}) for numeric columns.
+  \item \code{min_inclusive}, \code{max_inclusive}: Logical endpoint inclusivity overrides.
+  \item \code{allow_na}, \code{allow_empty}, \code{pattern}: Optional empty/regex validation constraints.
+  \item \code{eps}, \code{step}, \code{validate_fun}, \code{invalid_action}: Optional per-column clamping/step settings.
   \item \code{width}: Optional CSS width for the column (e.g. \code{"100px"}).
 }}
 
@@ -45,6 +61,47 @@ bindableTableInput(
 \item{width}{Width of the widget container (e.g. \code{"100\%"}).}
 
 \item{height}{Height of the widget container (optional).}
+
+\item{...}{Reserved (prevents partial-name collisions such as `val =` with `validate`).}
+
+\item{bind}{Logical; if `TRUE` (default), bind to `settings` in [bind_all_settings()],
+[save_settings()], and [load_settings()]. Set `FALSE` for calibration/hardware
+configs that should be validated without entering assay parameter presets.}
+
+\item{validate}{Logical; if `TRUE` (default), validate against `min`/`max`, finiteness,
+and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].}
+
+\item{validate_fun}{Optional custom R validator `function(x)` returning `TRUE`,
+`FALSE` or an error string, [bw_adjusted()], or a replacement number. Helpers such
+as [bw_clamp()] and [bw_range()] are provided for convenience.}
+
+\item{updateOn}{Commit trigger: `"change"` (default) or `"blur"` (commit only on
+`Enter`, `Tab`, or moving focus out of the field).}
+
+\item{debounce_ms}{Optional custom debounce delay in milliseconds (e.g. `800`, or `0` for
+immediate updates). When supplied, BindableWidgets bypasses Shiny's 250 ms internal
+debouncer, manages timing in JS, and validates before committing.}
+
+\item{eps}{Optional small positive tolerance (`> 0`) used when clamping open bounds such as `min = ">0"`
+(defaults to `step` if finite `> 0`, else `1e-6`).}
+
+\item{fallback}{Recovery value used if invalid input occurs before any prior valid
+value has been cached (defaults to `value`, or set e.g. `0`).}
+
+\item{invalid_action}{Recovery mode when invalid: `"modal"` (popup dialog + reset
+to cached previous valid value or fallback), `"notify"` (toast + reset),
+`"revert"` (silent reset), `"clamp"` (clamp to bounds), or `"none"` (opt out).}
+
+\item{notify_on_adjust}{Logical; show notification if `validate_fun` adjusts the value.}
+
+\item{on_invalid}{Optional callback `function(info)` invoked on rejection with fields
+`id`, `label`, `raw_value`, `reset_value`, `message`, and `source`.}
+
+\item{message}{Optional override error message when invalid.}
+
+\item{tooltip}{Optional hover tooltip string attached to the label/input.}
+
+\item{help}{Optional inline hint string or HTML tag rendered beneath the input.}
 }
 \value{
 A Shiny UI widget element.
@@ -62,11 +119,12 @@ if (interactive()) {
 
   cols <- list(
     use = list(name = "Use", type = logical(0), default = TRUE),
-    name = list(name = "Step Name", type = character(0), default = "Step"),
+    name = list(name = "Step Name", type = character(0), default = "Step", allow_empty = FALSE),
     position = list(name = "Position (\\\\\%)", type = numeric(0), min = 0, max = 100, default = 0),
     speed = list(name = "Speed (\\\\\%)", type = numeric(0), min = 1, max = 100, default = 100),
-    hold = list(name = "Hold (s)", type = numeric(0), min = 0.1, default = 1.0)
+    hold = list(name = "Hold (s)", type = numeric(0), min = ">0", max = 3600, default = 1.0)
   )
-  bindableTableInput("seq_table", label = "Protocol Steps", columns = cols, allow_grouping = TRUE)
+  bindableTableInput("seq_table", label = "Protocol Steps", columns = cols,
+                     updateOn = "blur", invalid_action = "modal")
 }
 }

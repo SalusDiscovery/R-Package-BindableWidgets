@@ -8,7 +8,7 @@
 #' @param default_inclusive Logical fallback inclusivity when \code{bound} is numeric.
 #' @return \code{NULL} if unbounded, or \code{list(value = numeric(1), inclusive = logical(1))}.
 #' @noRd
-.parse_bound_spec <- function(bound, default_inclusive = TRUE) {
+.parse_bound_spec <- function(bound, default_inclusive = TRUE, side = NULL) {
   if (is.null(bound) || length(bound) == 0) return(NULL)
   if (length(bound) != 1L) {
     stop("Bound specification must be a scalar numeric or string.", call. = FALSE)
@@ -17,12 +17,23 @@
     s <- trimws(bound)
     if (!nzchar(s)) return(NULL)
     inc <- isTRUE(default_inclusive)
+    op <- NULL
     if (startsWith(s, ">=") || startsWith(s, "<=")) {
       inc <- TRUE
+      op <- substring(s, 1L, 2L)
       s <- substring(s, 3L)
     } else if (startsWith(s, ">") || startsWith(s, "<")) {
       inc <- FALSE
+      op <- substring(s, 1L, 1L)
       s <- substring(s, 2L)
+    }
+    if (!is.null(op) && !is.null(side)) {
+      if (identical(side, "min") && startsWith(op, "<")) {
+        stop("Invalid operator '", op, "' for lower bound `min` (use `>` or `>=` or plain number).", call. = FALSE)
+      }
+      if (identical(side, "max") && startsWith(op, ">")) {
+        stop("Invalid operator '", op, "' for upper bound `max` (use `<` or `<=` or plain number).", call. = FALSE)
+      }
     }
     val <- suppressWarnings(as.numeric(trimws(s)))
     if (is.na(val)) {
@@ -34,6 +45,22 @@
   val <- suppressWarnings(as.numeric(bound))
   if (length(val) != 1L || is.na(val)) return(NULL)
   list(value = val, inclusive = isTRUE(default_inclusive))
+}
+
+#' @noRd
+.resolve_eps <- function(eps = NULL, step = NULL) {
+  if (!is.null(eps) && length(eps) > 0 && !is.na(eps)) {
+    val <- suppressWarnings(as.numeric(eps[1]))
+    if (!is.finite(val) || val <= 0) {
+      stop("`eps` must be a single finite number > 0.", call. = FALSE)
+    }
+    return(val)
+  }
+  if (!is.null(step) && length(step) > 0 && !is.logical(step) && !is.na(step)) {
+    st <- suppressWarnings(as.numeric(step[1]))
+    if (is.finite(st) && st > 0) return(st)
+  }
+  1e-6
 }
 
 #' Format Numeric Bound Symbol for User-Facing Messages
@@ -125,9 +152,10 @@ clamp_value <- function(x,
                         max = Inf,
                         min_inclusive = TRUE,
                         max_inclusive = TRUE,
-                        eps = 1e-6) {
-  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
-  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+                        eps = NULL) {
+  eps_val <- .resolve_eps(eps)
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive, side = "max")
 
   lo <- if (!is.null(min_spec)) min_spec$value else -Inf
   hi <- if (!is.null(max_spec)) max_spec$value else Inf
@@ -147,14 +175,14 @@ clamp_value <- function(x,
     }
     if (is.finite(lo)) {
       if (!lo_inc && val <= lo) {
-        val <- lo + eps
+        val <- lo + eps_val
       } else if (lo_inc && val < lo) {
         val <- lo
       }
     }
     if (is.finite(hi)) {
       if (!hi_inc && val >= hi) {
-        val <- hi - eps
+        val <- hi - eps_val
       } else if (hi_inc && val > hi) {
         val <- hi
       }
@@ -167,13 +195,16 @@ clamp_value <- function(x,
 #' Create a Clamping Validator Function for Numeric Widgets
 #'
 #' Factory helper returning a \code{validate_fun} closure suitable for
-#' \code{\link{numericInput2}()} or \code{\link{sliderInput2}()}. Out-of-range
-#' values are automatically clamped and applied back to the widget via \code{\link{bw_adjusted}()}.
+#' \code{\link{numericInput2}()}, \code{\link{sliderInput2}()}, or
+#' \code{\link{bindableTableInput}()}. Out-of-range values are clamped and
+#' applied back to the widget via \code{\link{bw_adjusted}()}. Passing
+#' \code{validate_fun = "clamp"} directly on a widget constructs this closure
+#' automatically from the widget's \code{min}, \code{max}, and \code{step}.
 #'
 #' @inheritParams clamp_value
 #' @param message Optional custom adjustment notice string.
 #'
-#' @return A \code{function(x)} suitable for \code{validate_fun}.
+#' @return A \code{function(x)} with class \code{"bw_clamping_fun"} suitable for \code{validate_fun}.
 #' @export
 #'
 #' @examples
@@ -184,12 +215,13 @@ bw_clamp <- function(min = -Inf,
                      max = Inf,
                      min_inclusive = TRUE,
                      max_inclusive = TRUE,
-                     eps = 1e-6,
+                     eps = NULL,
                      message = NULL) {
-  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
-  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive, side = "max")
+  eff_eps <- .resolve_eps(eps)
 
-  function(x) {
+  fn <- function(x) {
     num <- suppressWarnings(as.numeric(x))
     if (length(num) != 1L || !is.finite(num)) {
       return("Value must be a finite number.")
@@ -200,7 +232,7 @@ bw_clamp <- function(min = -Inf,
       max = if (!is.null(max_spec)) max_spec$value else Inf,
       min_inclusive = if (!is.null(min_spec)) min_spec$inclusive else TRUE,
       max_inclusive = if (!is.null(max_spec)) max_spec$inclusive else TRUE,
-      eps = eps
+      eps = eff_eps
     )
     if (!isTRUE(all.equal(clamped, num, tolerance = 0))) {
       msg <- message %||% sprintf("Adjusted %s to allowed bound %s.", format(num, trim = TRUE), format(clamped, trim = TRUE))
@@ -208,6 +240,17 @@ bw_clamp <- function(min = -Inf,
     }
     TRUE
   }
+  structure(
+    fn,
+    class = c("bw_clamping_fun", "function"),
+    bw_clamp_spec = list(
+      min = min_spec,
+      max = max_spec,
+      eps_explicit = !is.null(eps),
+      eps = eff_eps,
+      message = message
+    )
+  )
 }
 
 #' Create a Strict Range Validator Function (Supports Open/Closed Bounds)
@@ -310,10 +353,12 @@ bw_rule <- function(min = NULL,
                     allow_empty = NULL,
                     pattern = NULL,
                     choices = NULL,
+                    columns = NULL,
                     validate_fun = NULL,
                     message = NULL,
                     fallback = NULL,
                     invalid_action = NULL,
+                    eps = NULL,
                     notify_on_adjust = FALSE,
                     on_invalid = NULL,
                     updateOn = NULL,
@@ -326,12 +371,13 @@ bw_rule <- function(min = NULL,
     stop("`on_invalid` must be a function or NULL.", call. = FALSE)
   }
   if (!is.null(invalid_action)) {
-    invalid_action <- match.arg(invalid_action, c("modal", "notify", "revert", "clamp", "ignore"))
+    invalid_action <- match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "none", "ignore"))
   }
 
   debounce_ms <- .validate_debounce_ms(debounce_ms)
-  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
-  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive, side = "max")
+  resolved_eps <- if (!is.null(eps)) .resolve_eps(eps) else NULL
 
   structure(
     list(
@@ -344,10 +390,12 @@ bw_rule <- function(min = NULL,
       allow_empty = allow_empty,
       pattern = pattern,
       choices = choices,
+      columns = columns,
       validate_fun = validate_fun,
       message = message,
       fallback = fallback,
       invalid_action = invalid_action,
+      eps = resolved_eps,
       notify_on_adjust = isTRUE(notify_on_adjust),
       on_invalid = on_invalid,
       updateOn = updateOn,
@@ -449,7 +497,27 @@ validate_value <- function(target, value, meta = NULL, type = NULL) {
   label <- rule$label %||% meta$label %||% "Input"
   val <- .coerce_by_type(value, type)
 
-  if (type %in% c("numeric", "slider")) {
+  if (identical(rule$invalid_action, "none") || identical(rule$invalid_action, "ignore")) {
+    return(list(ok = TRUE, adjusted = FALSE, value = val, raw_value = value, message = NULL))
+  }
+
+  is_clamping <- identical(rule$invalid_action, "clamp") || inherits(rule$validate_fun, "bw_clamping_fun")
+
+  if (identical(type, "slider") && !is.null(rule$choices)) {
+    if (!is.numeric(rule$choices)) {
+      str_val <- if (is.null(value) || length(value) != 1L || is.na(value)) "" else as.character(value)
+      allowed <- as.character(rule$choices)
+      if (!(str_val %in% allowed)) {
+        return(list(
+          ok = FALSE, adjusted = FALSE, value = str_val, raw_value = value,
+          message = rule$message %||% sprintf("%s must be one of: %s.", label, paste(allowed, collapse = ", "))
+        ))
+      }
+      val <- str_val
+    }
+  }
+
+  if (type %in% c("numeric", "slider") && !(identical(type, "slider") && !is.null(rule$choices) && !is.numeric(rule$choices))) {
     if (is.logical(value) || (is.character(value) && length(value) == 1L && nzchar(trimws(value)) && is.na(val))) {
       return(list(
         ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
@@ -476,10 +544,120 @@ validate_value <- function(target, value, meta = NULL, type = NULL) {
     max_spec <- if (!is.null(rule$max)) list(value = rule$max, inclusive = isTRUE(rule$max_inclusive)) else NULL
     chk <- .check_numeric_bounds(val, min_spec = min_spec, max_spec = max_spec, label = label)
     if (!isTRUE(chk$ok)) {
+      if (is_clamping) {
+        if (inherits(rule$validate_fun, "bw_clamping_fun")) {
+          custom_res <- tryCatch(rule$validate_fun(val), error = function(e) paste("Validation error:", e$message))
+          norm <- .normalize_custom_validation(custom_res, val, type = type, default_msg = rule$message)
+          if (isTRUE(norm$ok)) {
+            return(list(ok = TRUE, adjusted = isTRUE(norm$adjusted), value = norm$value, raw_value = value, message = norm$message))
+          }
+          return(list(ok = FALSE, adjusted = FALSE, value = val, raw_value = value, message = norm$message))
+        }
+        clamped <- clamp_value(
+          val,
+          min = rule$min %||% -Inf,
+          max = rule$max %||% Inf,
+          min_inclusive = isTRUE(rule$min_inclusive),
+          max_inclusive = isTRUE(rule$max_inclusive),
+          eps = rule$eps %||% 1e-6
+        )
+        return(list(
+          ok = TRUE, adjusted = TRUE, value = clamped, raw_value = value,
+          message = sprintf("%s adjusted from %s to %s.", label, format(val, trim = TRUE), format(clamped, trim = TRUE))
+        ))
+      }
       return(list(
         ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
         message = rule$message %||% chk$message
       ))
+    }
+
+    if (identical(type, "slider") && !is.null(rule$choices) && is.numeric(rule$choices)) {
+      allowed_nums <- as.numeric(rule$choices)
+      if (!any(abs(allowed_nums - val) <= 1e-9)) {
+        if (is_clamping) {
+          snapped <- allowed_nums[which.min(abs(allowed_nums - val))]
+          return(list(
+            ok = TRUE, adjusted = TRUE, value = snapped, raw_value = value,
+            message = sprintf("%s snapped from %s to nearest stop %s.", label, format(val, trim = TRUE), format(snapped, trim = TRUE))
+          ))
+        }
+        return(list(
+          ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+          message = rule$message %||% sprintf("%s must match one of the allowed slider stops (%s).",
+                                              label, paste(format(allowed_nums, trim = TRUE), collapse = ", "))
+        ))
+      }
+    }
+  } else if (type %in% c("table", "bindable_table")) {
+    dt <- val
+    if (!is.null(rule$columns) && nrow(dt) > 0) {
+      dt_adj <- FALSE
+      for (col_id in names(rule$columns)) {
+        if (!(col_id %in% names(dt))) next
+        col_def <- rule$columns[[col_id]]
+        col_label <- col_def$name %||% col_id
+        col_type <- col_def$type %||% "text"
+        col_clamping <- identical(col_def$invalid_action %||% rule$invalid_action, "clamp") ||
+          identical(tolower(as.character(col_def$validate_fun %||% "")), "clamp") ||
+          inherits(col_def$validate_fun, "bw_clamping_fun")
+
+        for (r_idx in seq_len(nrow(dt))) {
+          cell <- dt[[col_id]][[r_idx]]
+          if (identical(col_type, "numeric")) {
+            num_cell <- suppressWarnings(as.numeric(cell))
+            if (is.logical(cell) || (is.character(cell) && nzchar(trimws(cell)) && is.na(num_cell))) {
+              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
+                          message = sprintf("Row %d '%s' must be a finite number.", r_idx, col_label)))
+            }
+            if (is.null(cell) || length(num_cell) != 1L || is.na(num_cell)) {
+              if (!isTRUE(col_def$allow_na)) {
+                return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
+                            message = sprintf("Row %d '%s' cannot be empty.", r_idx, col_label)))
+              }
+              next
+            }
+            if (!is.finite(num_cell)) {
+              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
+                          message = sprintf("Row %d '%s' must be finite.", r_idx, col_label)))
+            }
+            cmin <- if (!is.null(col_def$min) && is.finite(col_def$min)) list(value = col_def$min, inclusive = isTRUE(col_def$min_inclusive %||% TRUE)) else NULL
+            cmax <- if (!is.null(col_def$max) && is.finite(col_def$max)) list(value = col_def$max, inclusive = isTRUE(col_def$max_inclusive %||% TRUE)) else NULL
+            chk_cell <- .check_numeric_bounds(num_cell, min_spec = cmin, max_spec = cmax, label = sprintf("Row %d '%s'", r_idx, col_label))
+            if (!isTRUE(chk_cell$ok)) {
+              if (col_clamping) {
+                ceps <- .resolve_eps(col_def$eps %||% rule$eps, col_def$step)
+                dt[[col_id]][[r_idx]] <- clamp_value(
+                  num_cell,
+                  min = if (!is.null(cmin)) cmin$value else -Inf,
+                  max = if (!is.null(cmax)) cmax$value else Inf,
+                  min_inclusive = if (!is.null(cmin)) cmin$inclusive else TRUE,
+                  max_inclusive = if (!is.null(cmax)) cmax$inclusive else TRUE,
+                  eps = ceps
+                )
+                dt_adj <- TRUE
+              } else {
+                return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value, message = chk_cell$message))
+              }
+            }
+          } else if (identical(col_type, "character") || identical(col_type, "text")) {
+            s_cell <- if (is.null(cell) || is.na(cell)) "" else as.character(cell)
+            if (isFALSE(col_def$allow_empty) && !nzchar(trimws(s_cell))) {
+              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
+                          message = sprintf("Row %d '%s' cannot be empty.", r_idx, col_label)))
+            }
+            if (!is.null(col_def$pattern) && nzchar(s_cell) && !grepl(col_def$pattern, s_cell, perl = TRUE)) {
+              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
+                          message = sprintf("Row %d '%s' does not match required pattern.", r_idx, col_label)))
+            }
+          }
+        }
+      }
+      val <- dt
+      if (dt_adj && !is.function(rule$validate_fun)) {
+        return(list(ok = TRUE, adjusted = TRUE, value = dt, raw_value = value,
+                    message = sprintf("%s cell value(s) clamped to allowed bounds.", label)))
+      }
     }
   } else if (identical(type, "text")) {
     if (is.null(value) || length(val) != 1L || is.na(val)) {
@@ -699,13 +877,18 @@ validate_settings <- function(values,
                                     label = NULL,
                                     invalid_action = "modal",
                                     tooltip = NULL,
-                                    help = NULL) {
-  has_client_checks <- isTRUE(validate) && !is.null(rule) && (
+                                    help = NULL,
+                                    values_str = NULL,
+                                    values_json = NULL,
+                                    table_trigger = NULL,
+                                    table_debounce_ms = NULL) {
+  has_client_checks <- isTRUE(validate) && !is.null(rule) && !(identical(rule$invalid_action, "none") || identical(rule$invalid_action, "ignore")) && (
     type %in% c("numeric", "slider") ||
     (identical(type, "text") && (isFALSE(rule$allow_empty) || !is.null(rule$pattern)))
   )
   uses_custom_debounce <- !is.null(debounce_ms) && (type %in% c("numeric", "text", "slider"))
-  needs_js_dep <- has_client_checks || uses_custom_debounce
+  has_discrete_slider <- identical(type, "slider") && !is.null(values_json)
+  needs_js_dep <- has_client_checks || uses_custom_debounce || has_discrete_slider || (type %in% c("table", "bindable_table"))
 
   mutate_node <- function(node) {
     if (inherits(node, "shiny.tag")) {
@@ -727,6 +910,10 @@ validate_settings <- function(values,
         if (!is.null(tooltip) && nzchar(tooltip)) {
           node$attribs[["title"]] <- tooltip
         }
+        if (has_discrete_slider) {
+          node$attribs[["data-values"]] <- values_str
+          node$attribs[["data-bw-values"]] <- values_json
+        }
         if (name %in% c("input", "textarea") && !(tolower(attribs$type %||% "") %in% c("checkbox", "radio"))) {
           if (uses_custom_debounce && !identical(type, "slider")) {
             # Suppress Shiny's internal 250 ms keyup/input Debouncer; bindable_inputs.js runs the timer
@@ -746,7 +933,13 @@ validate_settings <- function(values,
           node$attribs[["data-bw-label"]] <- label %||% target_id
           node$attribs[["data-bw-invalid-action"]] <- invalid_action %||% "modal"
           node$attribs[["data-bw-allow-na"]] <- if (isTRUE(rule$allow_na)) "1" else "0"
-          if (!is.null(fallback) && !is.na(fallback)) {
+          if (isTRUE(rule$notify_on_adjust)) {
+            node$attribs[["data-bw-notify-adjust"]] <- "1"
+          }
+          if (!is.null(rule$eps) && is.finite(rule$eps)) {
+            node$attribs[["data-bw-eps"]] <- format(rule$eps, trim = TRUE, scientific = FALSE)
+          }
+          if (!is.null(fallback) && length(fallback) == 1L && !is.na(fallback)) {
             node$attribs[["data-bw-fallback"]] <- as.character(fallback)
           }
           if (!is.null(rule$min) && is.finite(rule$min)) {
@@ -770,19 +963,26 @@ validate_settings <- function(values,
       }
       return(node)
     } else if (is.list(node)) {
-      return(lapply(node, mutate_node))
+      attrs <- attributes(node)
+      res <- lapply(node, mutate_node)
+      attributes(res) <- attrs
+      return(res)
     }
     node
   }
 
   out <- mutate_node(tag)
-  if (!is.null(help) && inherits(out, "shiny.tag") && nzchar(paste(as.character(help), collapse = ""))) {
+  if (!is.null(help) && nzchar(paste(as.character(help), collapse = ""))) {
     help_el <- htmltools::tags$span(
       class = "help-block bw-help-text",
       style = "font-size: 0.85em; color: #64748b; margin-top: 3px; margin-bottom: 0; display: block;",
       help
     )
-    out$children <- c(out$children, list(help_el))
+    if (inherits(out, "shiny.tag")) {
+      out$children <- c(out$children, list(help_el))
+    } else if (inherits(out, "shiny.tag.list")) {
+      out <- do.call(htmltools::tagList, c(unclass(out), list(help_el)))
+    }
   }
   if (needs_js_dep) {
     out <- htmltools::attachDependencies(out, .bindable_inputs_dep(), append = TRUE)
@@ -800,7 +1000,12 @@ validate_settings <- function(values,
                                           max = NULL,
                                           min_inclusive = TRUE,
                                           max_inclusive = TRUE,
+                                          step = NULL,
+                                          eps = NULL,
                                           choices = NULL,
+                                          columns = NULL,
+                                          values_str = NULL,
+                                          values_json = NULL,
                                           subgroups = character(0),
                                           bind = TRUE,
                                           validate = TRUE,
@@ -812,7 +1017,7 @@ validate_settings <- function(values,
                                           allow_empty = NULL,
                                           pattern = NULL,
                                           fallback = NULL,
-                                          invalid_action = c("modal", "notify", "revert", "clamp"),
+                                          invalid_action = NULL,
                                           notify_on_adjust = FALSE,
                                           on_invalid = NULL,
                                           message = NULL,
@@ -829,14 +1034,59 @@ validate_settings <- function(values,
     updateOn <- "change"
   }
 
-  if (!is.null(invalid_action)) {
-    invalid_action <- match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "ignore"))
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive, side = "max")
+
+  # Support validate_fun = "clamp" shorthand and bw_clamp() auto-action detection
+  resolved_eps <- .resolve_eps(eps, step)
+  is_table_widget <- type %in% c("table", "bindable_table")
+  is_clamp_shorthand <- is.character(validate_fun) && length(validate_fun) == 1L &&
+    identical(tolower(trimws(validate_fun)), "clamp")
+  auto_clamp_action <- FALSE
+  if (is_clamp_shorthand) {
+    if (is_table_widget) {
+      # Table columns clamp individually inside validate_value() via invalid_action = "clamp"
+      validate_fun <- NULL
+      auto_clamp_action <- TRUE
+    } else {
+      validate_fun <- bw_clamp(
+        min = if (!is.null(min_spec)) min_spec$value else -Inf,
+        max = if (!is.null(max_spec)) max_spec$value else Inf,
+        min_inclusive = if (!is.null(min_spec)) min_spec$inclusive else isTRUE(min_inclusive),
+        max_inclusive = if (!is.null(max_spec)) max_spec$inclusive else isTRUE(max_inclusive),
+        eps = resolved_eps
+      )
+      auto_clamp_action <- TRUE
+    }
+  } else if (inherits(validate_fun, "bw_clamping_fun")) {
+    auto_clamp_action <- TRUE
+    spec <- attr(validate_fun, "bw_clamp_spec")
+    if (!is.null(spec) && isTRUE(spec$eps_explicit)) {
+      resolved_eps <- spec$eps
+    } else if (!is.null(spec)) {
+      # Rebuild bw_clamp using resolved widget step/eps when eps wasn't explicitly locked
+      resolved_eps <- .resolve_eps(eps, step)
+      validate_fun <- bw_clamp(
+        min = if (!is.null(spec$min)) spec$min$value else -Inf,
+        max = if (!is.null(spec$max)) spec$max$value else Inf,
+        min_inclusive = if (!is.null(spec$min)) spec$min$inclusive else TRUE,
+        max_inclusive = if (!is.null(spec$max)) spec$max$inclusive else TRUE,
+        eps = resolved_eps,
+        message = spec$message
+      )
+    }
+  }
+
+  action_explicit <- !is.null(invalid_action)
+  if (action_explicit) {
+    invalid_action <- match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "none", "ignore"))
+  } else if (auto_clamp_action) {
+    invalid_action <- "clamp"
   } else {
     invalid_action <- "modal"
   }
 
-  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
-  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+  effective_validate <- isTRUE(validate) && !identical(invalid_action, "none") && !identical(invalid_action, "ignore")
 
   resolved_fallback <- fallback
   if (is.null(resolved_fallback)) {
@@ -844,10 +1094,11 @@ validate_settings <- function(values,
   }
 
   has_constraints <- !is.null(min_spec) || !is.null(max_spec) || is.function(validate_fun) ||
-    isTRUE(!allow_empty) || !is.null(pattern) || isTRUE(validate && type %in% c("numeric", "slider") && (!allow_na || finite))
+    !is.null(columns) || isFALSE(allow_empty) || !is.null(pattern) ||
+    isTRUE(effective_validate && type %in% c("numeric", "slider") && (!isTRUE(allow_na) || isTRUE(finite)))
 
   rule_obj <- NULL
-  if (isTRUE(validate)) {
+  if (effective_validate) {
     if (inherits(validate_fun, "bw_rule")) {
       rule_obj <- validate_fun
     } else if (has_constraints) {
@@ -861,10 +1112,12 @@ validate_settings <- function(values,
         allow_empty = allow_empty,
         pattern = pattern,
         choices = if (identical(type, "select") || identical(type, "select-multiple")) NULL else choices,
+        columns = columns,
         validate_fun = validate_fun,
         message = message,
         fallback = resolved_fallback,
         invalid_action = invalid_action,
+        eps = resolved_eps,
         notify_on_adjust = notify_on_adjust,
         on_invalid = on_invalid,
         updateOn = updateOn,
@@ -880,8 +1133,10 @@ validate_settings <- function(values,
     min = if (!is.null(min_spec)) min_spec$value else NULL,
     max = if (!is.null(max_spec)) max_spec$value else NULL,
     choices = choices,
+    columns = columns,
     updateOn = updateOn,
-    debounce_ms = debounce_ms
+    debounce_ms = debounce_ms,
+    eps = resolved_eps
   )
 
   register_input(
@@ -889,7 +1144,7 @@ validate_settings <- function(values,
     type = type,
     subgroups = subgroups,
     bind = bind,
-    validate = isTRUE(validate),
+    validate = effective_validate,
     meta = meta,
     rule = rule_obj
   )
@@ -901,12 +1156,14 @@ validate_settings <- function(values,
     update_on = updateOn,
     debounce_ms = debounce_ms,
     rule = rule_obj,
-    validate = isTRUE(validate),
+    validate = effective_validate,
     fallback = resolved_fallback,
     label = label %||% inputId,
     invalid_action = invalid_action,
     tooltip = tooltip,
-    help = help
+    help = help,
+    values_str = values_str,
+    values_json = values_json
   )
 }
 
@@ -946,7 +1203,8 @@ validate_settings <- function(values,
 #' @param choices Optional character vector restricting allowed select choices.
 #' @param fallback Default fallback value when no valid prior value is cached (defaults to initial widget value).
 #' @param invalid_action Behavior when invalid: \code{"modal"} (default), \code{"notify"},
-#'   \code{"revert"}, or \code{"clamp"}.
+#'   \code{"revert"}, \code{"clamp"}, or \code{"none"}.
+#' @param eps Optional positive tolerance used when clamping against open bounds (defaults to step or \code{1e-6}).
 #' @param notify_on_adjust Logical; show a notification when \code{validate_fun} adjusts a value.
 #' @param on_invalid Optional callback \code{function(info)} executed whenever invalid input is caught.
 #' @param message Optional custom error message string.
@@ -993,7 +1251,8 @@ validate_input <- function(widget,
                            pattern = NULL,
                            choices = NULL,
                            fallback = NULL,
-                           invalid_action = c("modal", "notify", "revert", "clamp"),
+                           invalid_action = c("modal", "notify", "revert", "clamp", "none"),
+                           eps = NULL,
                            notify_on_adjust = FALSE,
                            on_invalid = NULL,
                            message = NULL,
@@ -1015,7 +1274,7 @@ validate_input <- function(widget,
   trigger <- tolower(trigger[1])
   if (trigger %in% c("tab_enter_blur", "enter_blur", "blur_enter")) trigger <- "blur"
   trigger <- match.arg(trigger, c("blur", "change"))
-  invalid_action <- match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "ignore"))
+  invalid_action_arg <- if (missing(invalid_action)) NULL else match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "none", "ignore"))
 
   .finalize_widget_registration(
     tag = widget,
@@ -1027,6 +1286,7 @@ validate_input <- function(widget,
     max = if (!is.null(max)) max else extracted$max,
     min_inclusive = min_inclusive,
     max_inclusive = max_inclusive,
+    eps = eps,
     choices = if (!is.null(choices)) choices else extracted$choices,
     subgroups = resolved_sg,
     bind = resolved_bind,
@@ -1039,7 +1299,7 @@ validate_input <- function(widget,
     allow_empty = allow_empty,
     pattern = pattern,
     fallback = fallback,
-    invalid_action = invalid_action,
+    invalid_action = invalid_action_arg,
     notify_on_adjust = notify_on_adjust,
     on_invalid = on_invalid,
     message = message
@@ -1097,12 +1357,13 @@ validate_input <- function(widget,
         session = session
       )
     } else if (identical(action, "notify")) {
-      shiny::showNotification(
-        sprintf("%s (%s). Restored to %s.", info$message %||% "Invalid input", fmt_val(info$raw_value), fmt_val(info$reset_value)),
-        type = "error",
-        duration = 6,
-        session = session
-      )
+      notif_type <- if (isTRUE(info$is_adjust)) "warning" else "error"
+      msg_text <- if (isTRUE(info$is_adjust)) {
+        info$message %||% sprintf("%s adjusted to %s.", info$label, fmt_val(info$reset_value))
+      } else {
+        sprintf("%s (%s). Restored to %s.", info$message %||% "Invalid input", fmt_val(info$raw_value), fmt_val(info$reset_value))
+      }
+      shiny::showNotification(msg_text, type = notif_type, duration = 6, session = session)
     }
   }, error = function(e) NULL)
   invisible(NULL)
@@ -1270,6 +1531,19 @@ bind_validators <- function(session,
       .show_validation_feedback(session, action, info)
       .invoke_invalid_hooks(crule, on_invalid, info)
     }, ignoreInit = TRUE)
+
+    shiny::observeEvent(input[["__bw_client_adjusted"]], {
+      payload <- input[["__bw_client_adjusted"]]
+      if (is.null(payload) || is.null(payload$id)) return()
+      .show_validation_feedback(session, "notify", list(
+        id = as.character(payload$id),
+        label = payload$label %||% payload$id,
+        raw_value = payload$raw_value,
+        reset_value = payload$adjusted_value,
+        message = payload$reason %||% "Adjusted to allowed bounds.",
+        is_adjust = TRUE
+      ))
+    }, ignoreInit = TRUE)
   }
 
   for (input_id in names(types)) {
@@ -1343,7 +1617,8 @@ bind_validators <- function(session,
                 raw_value = raw_val,
                 reset_value = final_val,
                 message = res$message %||% sprintf("%s adjusted.", wrule$label %||% id),
-                source = "server_adjust"
+                source = "server_adjust",
+                is_adjust = TRUE
               ))
             }
           }

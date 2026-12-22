@@ -7,10 +7,12 @@
 sliderInput2(
   inputId,
   label,
-  min,
-  max,
+  min = NA,
+  max = NA,
   value,
+  values = NULL,
   step = NULL,
+  eps = NULL,
   round = FALSE,
   ticks = TRUE,
   animate = FALSE,
@@ -22,18 +24,18 @@ sliderInput2(
   timezone = NULL,
   dragRange = TRUE,
   subgroups = character(0),
+  ...,
   bind = TRUE,
   validate = TRUE,
   validate_fun = NULL,
   debounce_ms = NULL,
   fallback = NULL,
-  invalid_action = c("modal", "notify", "revert", "clamp"),
+  invalid_action = c("modal", "notify", "revert", "clamp", "none"),
   notify_on_adjust = FALSE,
   on_invalid = NULL,
   message = NULL,
   tooltip = NULL,
-  help = NULL,
-  ...
+  help = NULL
 )
 }
 \arguments{
@@ -41,13 +43,18 @@ sliderInput2(
 
 \item{label}{Display label for the control, or `NULL` for no label.}
 
-\item{min}{The minimum value (inclusive).}
+\item{min}{The minimum value (numeric scalar, relational string like `">0"`, or `NA` when `values` is supplied).}
 
-\item{max}{The maximum value (inclusive).}
+\item{max}{The maximum value (numeric scalar, relational string like `"<5"`, or `NA` when `values` is supplied).}
 
-\item{value}{The initial value of the slider.}
+\item{value}{The initial value of the slider (or 2-element vector for range slider).}
+
+\item{values}{Optional numeric or character vector of explicit slider stops (spaced uniformly along the bar).}
 
 \item{step}{Specifies the interval between each slider value.}
+
+\item{eps}{Optional small positive tolerance (`> 0`) used when clamping open bounds such as `min = ">0"`
+(defaults to `step` if finite `> 0`, else `1e-6`).}
 
 \item{round}{`TRUE` to round all values to the nearest integer.}
 
@@ -71,6 +78,8 @@ sliderInput2(
 
 \item{subgroups}{Optional character vector of setting subgroups this input belongs to.}
 
+\item{...}{Additional arguments reserved for forward compatibility.}
+
 \item{bind}{Logical; if `TRUE` (default), bind to `settings` in [bind_all_settings()],
 [save_settings()], and [load_settings()]. Set `FALSE` for calibration/hardware
 configs that should be validated without entering assay parameter presets.}
@@ -91,7 +100,7 @@ value has been cached (defaults to `value`, or set e.g. `0`).}
 
 \item{invalid_action}{Recovery mode when invalid: `"modal"` (popup dialog + reset
 to cached previous valid value or fallback), `"notify"` (toast + reset),
-`"revert"` (silent reset), or `"clamp"`.}
+`"revert"` (silent reset), `"clamp"` (clamp to bounds), or `"none"` (opt out).}
 
 \item{notify_on_adjust}{Logical; show notification if `validate_fun` adjusts the value.}
 
@@ -103,13 +112,14 @@ to cached previous valid value or fallback), `"notify"` (toast + reset),
 \item{tooltip}{Optional hover tooltip string attached to the label/input.}
 
 \item{help}{Optional inline hint string or HTML tag rendered beneath the input.}
-
-\item{...}{Additional arguments reserved for forward compatibility.}
 }
 \value{
 A slider control that can be added to a UI definition.
 }
 \description{
 A drop-in replacement for [shiny::sliderInput()] that registers itself with the
-BindableWidgets state and validation manager.
+BindableWidgets state and validation manager. Supports both uniform numeric ranges
+(\code{min}/\code{max}) and explicit discrete stop vectors (\code{values}, or open
+bounds like \code{min = ">0", max = 5, step = 1, eps = 0.01} which auto-build clean
+stops \code{c(0.01, 1, 2, 3, 4, 5)}).
 }

@@ -9,7 +9,7 @@ bw_clamp(
   max = Inf,
   min_inclusive = TRUE,
   max_inclusive = TRUE,
-  eps = 1e-06,
+  eps = NULL,
   message = NULL
 )
 }
@@ -27,12 +27,15 @@ bw_clamp(
 \item{message}{Optional custom adjustment notice string.}
 }
 \value{
-A \code{function(x)} suitable for \code{validate_fun}.
+A \code{function(x)} with class \code{"bw_clamping_fun"} suitable for \code{validate_fun}.
 }
 \description{
 Factory helper returning a \code{validate_fun} closure suitable for
-\code{\link{numericInput2}()} or \code{\link{sliderInput2}()}. Out-of-range
-values are automatically clamped and applied back to the widget via \code{\link{bw_adjusted}()}.
+\code{\link{numericInput2}()}, \code{\link{sliderInput2}()}, or
+\code{\link{bindableTableInput}()}. Out-of-range values are clamped and
+applied back to the widget via \code{\link{bw_adjusted}()}. Passing
+\code{validate_fun = "clamp"} directly on a widget constructs this closure
+automatically from the widget's \code{min}, \code{max}, and \code{step}.
 }
 \examples{
 clamp_0_80 <- bw_clamp(0, 80)

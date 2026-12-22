@@ -1,10 +1,10 @@
 /**
- * BindableWidgets Client-Side Input Validation & Debounce Gate
+ * BindableWidgets Client-Side Input Validation, Debounce, & Discrete Slider Gate
  * - Enforces declarative data-bw-* bounds, regex patterns, and empty checks.
  * - Maintains strict data-bw-last-valid invariant (updated ONLY on valid inputs)
  *   so repeated invalid edits can never corrupt recovery state.
- * - Supports custom data-bw-debounce-ms by using data-update-on="blur" under the hood
- *   (bypassing Shiny's hardcoded 250ms debouncer) and managing a single clean timer.
+ * - Supports custom data-bw-debounce-ms cleanly via data-update-on="blur" + managed timer.
+ * - Supports discrete stop vectors (data-bw-values) on shiny::sliderInput().
  */
 (function() {
   'use strict';
@@ -50,8 +50,6 @@
 
   function triggerShinyCommit(el) {
     if (window.jQuery) {
-      // Invokes Shiny's native TextInputBindingBase blur handler (callback(false))
-      // immediately without blurring DOM focus or double-debouncing.
       window.jQuery(el).triggerHandler('blur.textInputBinding');
     } else {
       el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -144,13 +142,50 @@
     }
   }
 
-  function patchSliderRatePolicy() {
+  function mapSliderValueToIdx(vals, target) {
+    if (!Array.isArray(vals) || vals.length === 0) return 0;
+    const exact = vals.findIndex((v) => String(v) === String(target));
+    if (exact >= 0) return exact;
+    const numTarget = Number(target);
+    if (Number.isFinite(numTarget)) {
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < vals.length; i++) {
+        const n = Number(vals[i]);
+        if (Number.isFinite(n)) {
+          const d = Math.abs(n - numTarget);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+      }
+      return bestIdx;
+    }
+    return 0;
+  }
+
+  function parseDiscreteSliderVals(el) {
+    if (!hasAttr(el, 'data-bw-values')) return null;
+    try {
+      const parsed = JSON.parse(el.getAttribute('data-bw-values'));
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function patchSliderBinding() {
     if (!window.Shiny || !window.Shiny.inputBindings || !window.Shiny.inputBindings.bindingNames) return;
     const entry = window.Shiny.inputBindings.bindingNames['shiny.sliderInput'];
-    if (!entry || !entry.binding || entry.binding._bwDebouncePatched) return;
+    if (!entry || !entry.binding || entry.binding._bwPatched) return;
 
     const binding = entry.binding;
     const origGetRatePolicy = typeof binding.getRatePolicy === 'function' ? binding.getRatePolicy : null;
+    const origGetValue = typeof binding.getValue === 'function' ? binding.getValue : null;
+    const origSetValue = typeof binding.setValue === 'function' ? binding.setValue : null;
+    const origReceiveMessage = typeof binding.receiveMessage === 'function' ? binding.receiveMessage : null;
+
     binding.getRatePolicy = function(el) {
       const customMs = parseNumAttr(el, 'data-bw-debounce-ms');
       if (customMs !== null) {
@@ -158,13 +193,48 @@
       }
       return origGetRatePolicy ? origGetRatePolicy.call(this, el) : null;
     };
-    binding._bwDebouncePatched = true;
+
+    binding.getValue = function(el) {
+      const vals = parseDiscreteSliderVals(el);
+      const rawIdx = origGetValue ? origGetValue.call(this, el) : 0;
+      if (!vals) return rawIdx;
+      if (Array.isArray(rawIdx)) {
+        return rawIdx.map((i) => vals[Math.max(0, Math.min(vals.length - 1, Number(i) || 0))]);
+      }
+      const idx = Math.max(0, Math.min(vals.length - 1, Number(rawIdx) || 0));
+      return vals[idx];
+    };
+
+    binding.setValue = function(el, value) {
+      const vals = parseDiscreteSliderVals(el);
+      if (!vals) {
+        return origSetValue ? origSetValue.call(this, el, value) : undefined;
+      }
+      const mapped = Array.isArray(value)
+        ? value.map((v) => mapSliderValueToIdx(vals, v))
+        : mapSliderValueToIdx(vals, value);
+      return origSetValue ? origSetValue.call(this, el, mapped) : undefined;
+    };
+
+    binding.receiveMessage = function(el, data) {
+      const vals = parseDiscreteSliderVals(el);
+      if (vals && data && data.value !== undefined) {
+        const cloned = Object.assign({}, data);
+        cloned.value = Array.isArray(data.value)
+          ? data.value.map((v) => mapSliderValueToIdx(vals, v))
+          : mapSliderValueToIdx(vals, data.value);
+        return origReceiveMessage ? origReceiveMessage.call(this, el, cloned) : undefined;
+      }
+      return origReceiveMessage ? origReceiveMessage.call(this, el, data) : undefined;
+    };
+
+    binding._bwPatched = true;
   }
 
   function initAll(root) {
-    patchSliderRatePolicy();
+    patchSliderBinding();
     const scope = root && root.querySelectorAll ? root : document;
-    scope.querySelectorAll('[data-bw-validate="1"], [data-bw-debounce-ms]').forEach(initValidatedElement);
+    scope.querySelectorAll('[data-bw-validate="1"], [data-bw-debounce-ms], [data-bw-values]').forEach(initValidatedElement);
   }
 
   function emitClientInvalid(el, reason, rawValue, resetValue) {
@@ -185,12 +255,28 @@
     }
   }
 
+  function emitClientAdjusted(el, rawValue, adjustedValue) {
+    if (!parseBoolAttr(el, 'data-bw-notify-adjust', false)) return;
+    const label = el.getAttribute('data-bw-label') || el.id || 'Input';
+    if (window.Shiny && typeof window.Shiny.setInputValue === 'function') {
+      window.Shiny.setInputValue('__bw_client_adjusted', {
+        id: el.id,
+        label: label,
+        raw_value: rawValue,
+        adjusted_value: adjustedValue,
+        reason: 'Adjusted ' + label + ' from ' + rawValue + ' to ' + adjustedValue + '.',
+        nonce: String(Date.now()) + '_' + String(Math.random())
+      }, { priority: 'event' });
+    }
+  }
+
   function tryClampNumeric(el) {
     const action = el.getAttribute('data-bw-invalid-action') || 'modal';
     const type = el.getAttribute('data-bw-type') || 'text';
     if (action !== 'clamp' || (type !== 'numeric' && type !== 'slider')) return false;
 
-    const num = Number(el.value);
+    const raw = el.value;
+    const num = Number(raw);
     const minVal = parseNumAttr(el, 'data-bw-min');
     const maxVal = parseNumAttr(el, 'data-bw-max');
     const minInc = parseBoolAttr(el, 'data-bw-min-inc', true);
@@ -198,7 +284,7 @@
     if (!Number.isFinite(num)) return false;
 
     let clamped = num;
-    const eps = 1e-6;
+    const eps = parseNumAttr(el, 'data-bw-eps') || 1e-6;
     if (minVal !== null && (minInc ? clamped < minVal : clamped <= minVal)) {
       clamped = minInc ? minVal : (minVal + eps);
     }
@@ -207,6 +293,9 @@
     }
     el.value = String(clamped);
     el.dataset.bwLastValid = el.value;
+    if (String(raw) !== el.value) {
+      emitClientAdjusted(el, raw, el.value);
+    }
     return true;
   }
 
@@ -226,7 +315,6 @@
       return true;
     }
 
-    // Invalid value: block Shiny from transmitting and restore strict last-valid invariant
     if (event) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -236,6 +324,9 @@
     emitClientInvalid(el, res.reason, res.raw, resetVal);
     return false;
   }
+
+  // Patch Shiny's slider binding immediately before Shiny binds initialValues on DOMContentLoaded
+  patchSliderBinding();
 
   document.addEventListener('DOMContentLoaded', function() { initAll(document); });
   if (document.readyState !== 'loading') {
@@ -257,7 +348,6 @@
         }, 0);
       }
     });
-    // Final WebSocket safety gate for standard updateOn="change" validated controls
     window.jQuery(document).on('shiny:inputchanged', function(ev) {
       const el = ev && ev.el;
       if (!el || !isValidated(el)) return;
@@ -277,7 +367,6 @@
     });
   }
 
-  // Self-controlled debounce timer for data-bw-trigger="debounced" inputs
   document.addEventListener('input', function(event) {
     const el = event.target;
     if (!el || !el.getAttribute || el.getAttribute('data-bw-trigger') !== 'debounced') return;

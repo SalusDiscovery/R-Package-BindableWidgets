@@ -10,7 +10,7 @@ clamp_value(
   max = Inf,
   min_inclusive = TRUE,
   max_inclusive = TRUE,
-  eps = 1e-06
+  eps = NULL
 )
 }
 \arguments{

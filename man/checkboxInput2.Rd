@@ -10,11 +10,12 @@ checkboxInput2(
   value = FALSE,
   width = NULL,
   subgroups = character(0),
+  ...,
   bind = TRUE,
   validate = TRUE,
   validate_fun = NULL,
   fallback = NULL,
-  invalid_action = c("modal", "notify", "revert"),
+  invalid_action = c("modal", "notify", "revert", "none"),
   notify_on_adjust = FALSE,
   on_invalid = NULL,
   message = NULL,
@@ -33,6 +34,8 @@ checkboxInput2(
 
 \item{subgroups}{Optional character vector of setting subgroups this input belongs to.}
 
+\item{...}{Reserved (prevents partial-name collisions such as `val =` with `validate`).}
+
 \item{bind}{Logical; if `TRUE` (default), bind to `settings` in [bind_all_settings()],
 [save_settings()], and [load_settings()]. Set `FALSE` for calibration/hardware
 configs that should be validated without entering assay parameter presets.}
@@ -49,7 +52,7 @@ value has been cached (defaults to `value`, or set e.g. `0`).}
 
 \item{invalid_action}{Recovery mode when invalid: `"modal"` (popup dialog + reset
 to cached previous valid value or fallback), `"notify"` (toast + reset),
-`"revert"` (silent reset), or `"clamp"`.}
+`"revert"` (silent reset), `"clamp"` (clamp to bounds), or `"none"` (opt out).}
 
 \item{notify_on_adjust}{Logical; show notification if `validate_fun` adjusts the value.}
 

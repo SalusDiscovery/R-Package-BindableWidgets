@@ -26,7 +26,7 @@ ui <- fluidPage(
       ),
 
       hr(),
-      h4("2. Clamped Input (bw_clamp)"),
+      h4("2. Clamped Input (validate_fun = \"clamp\")"),
       numericInput2(
         "exposure_ms",
         "Camera Exposure (ms)",
@@ -34,10 +34,21 @@ ui <- fluidPage(
         min = ">0",
         max = 1000,
         step = 10,
+        eps = 1,
         updateOn = "blur",
-        validate_fun = bw_clamp(min = ">0", max = 1000, eps = 1),
+        validate_fun = "clamp",
         notify_on_adjust = TRUE,
         help = "Values <= 0 or > 1000 are automatically clamped instead of rejected."
+      ),
+      sliderInput2(
+        "gain_stop",
+        "Gain Stop (>0..5, step 1, eps 0.01)",
+        value = 1,
+        min = ">0",
+        max = 5,
+        step = 1,
+        eps = 0.01,
+        validate_fun = "clamp"
       ),
 
       hr(),

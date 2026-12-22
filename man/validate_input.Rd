@@ -19,7 +19,8 @@ validate_input(
   pattern = NULL,
   choices = NULL,
   fallback = NULL,
-  invalid_action = c("modal", "notify", "revert", "clamp"),
+  invalid_action = c("modal", "notify", "revert", "clamp", "none"),
+  eps = NULL,
   notify_on_adjust = FALSE,
   on_invalid = NULL,
   message = NULL,
@@ -63,7 +64,9 @@ replacement number. Also accepts a \code{\link{bw_rule}()} object.}
 \item{fallback}{Default fallback value when no valid prior value is cached (defaults to initial widget value).}
 
 \item{invalid_action}{Behavior when invalid: \code{"modal"} (default), \code{"notify"},
-\code{"revert"}, or \code{"clamp"}.}
+\code{"revert"}, \code{"clamp"}, or \code{"none"}.}
+
+\item{eps}{Optional positive tolerance used when clamping against open bounds (defaults to step or \code{1e-6}).}
 
 \item{notify_on_adjust}{Logical; show a notification when \code{validate_fun} adjusts a value.}
 

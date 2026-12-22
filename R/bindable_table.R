@@ -7,12 +7,15 @@
 #'
 #' @param inputId The `input` slot that will be used to access the table value.
 #' @param label Optional display label for the control.
-#' @param columns Named list describing the column specifications. Each entry should specify:
+#' @param columns Named list describing the column specifications. Each entry may specify:
 #'   \itemize{
 #'     \item \code{name}: Display header label.
-#'     \item \code{type}: Type definition (e.g. \code{logical(0)}, \code{numeric(0)}, \code{character(0)}).
-#'     \item \code{default}: Default value for newly inserted rows.
-#'     \item \code{min}, \code{max}, \code{step}: Optional constraints for numeric columns.
+#'     \item \code{type}: Type definition (e.g. \code{logical(0)}, \code{numeric(0)}, \code{character(0)}, or string equivalents).
+#'     \item \code{default}: Default value for newly inserted rows and recovery fallback.
+#'     \item \code{min}, \code{max}: Numeric or open string constraints (e.g. \code{">0"}, \code{"<100"}) for numeric columns.
+#'     \item \code{min_inclusive}, \code{max_inclusive}: Logical endpoint inclusivity overrides.
+#'     \item \code{allow_na}, \code{allow_empty}, \code{pattern}: Optional empty/regex validation constraints.
+#'     \item \code{eps}, \code{step}, \code{validate_fun}, \code{invalid_action}: Optional per-column clamping/step settings.
 #'     \item \code{width}: Optional CSS width for the column (e.g. \code{"100px"}).
 #'   }
 #' @param data Initial data as a \code{data.frame} or \code{data.table}.
@@ -22,6 +25,7 @@
 #' @param subgroups Optional character vector of setting subgroups this input belongs to.
 #' @param width Width of the widget container (e.g. \code{"100\%"}).
 #' @param height Height of the widget container (optional).
+#' @inheritParams numericInput2
 #'
 #' @return A Shiny UI widget element.
 #' @export
@@ -33,12 +37,13 @@
 #'
 #'   cols <- list(
 #'     use = list(name = "Use", type = logical(0), default = TRUE),
-#'     name = list(name = "Step Name", type = character(0), default = "Step"),
+#'     name = list(name = "Step Name", type = character(0), default = "Step", allow_empty = FALSE),
 #'     position = list(name = "Position (\\%)", type = numeric(0), min = 0, max = 100, default = 0),
 #'     speed = list(name = "Speed (\\%)", type = numeric(0), min = 1, max = 100, default = 100),
-#'     hold = list(name = "Hold (s)", type = numeric(0), min = 0.1, default = 1.0)
+#'     hold = list(name = "Hold (s)", type = numeric(0), min = ">0", max = 3600, default = 1.0)
 #'   )
-#'   bindableTableInput("seq_table", label = "Protocol Steps", columns = cols, allow_grouping = TRUE)
+#'   bindableTableInput("seq_table", label = "Protocol Steps", columns = cols,
+#'                      updateOn = "blur", invalid_action = "modal")
 #' }
 bindableTableInput <- function(inputId,
                                label = NULL,
@@ -50,10 +55,20 @@ bindableTableInput <- function(inputId,
                                subgroups = character(0),
                                width = "100%",
                                height = NULL,
-                               ...) {
-  # Register widget for automatic state management
-  register_input(inputId, "table", subgroups)
-
+                               ...,
+                               bind = TRUE,
+                               validate = TRUE,
+                               validate_fun = NULL,
+                               updateOn = c("change", "blur"),
+                               debounce_ms = NULL,
+                               eps = NULL,
+                               fallback = NULL,
+                               invalid_action = c("modal", "notify", "revert", "clamp", "none"),
+                               notify_on_adjust = FALSE,
+                               on_invalid = NULL,
+                               message = NULL,
+                               tooltip = NULL,
+                               help = NULL) {
   extra_args <- list(...)
 
   # Resolve data / value alias
@@ -91,24 +106,56 @@ bindableTableInput <- function(inputId,
 
   norm_data <- normalize_bindable_table_data(actual_data, columns)
 
-  # Serialize columns as a named list matching schema expectations
+  # Serialize columns cleanly (including open bounds & validation constraints)
   col_specs <- list()
+  reg_cols <- list()
   for (col_id in names(columns)) {
     col_def <- columns[[col_id]]
+    col_type <- if (is.logical(col_def$type) || identical(col_def$type, "logical")) "logical"
+    else if (is.numeric(col_def$type) || identical(col_def$type, "numeric")) "numeric"
+    else if (identical(col_def$type, "select")) "select"
+    else "character"
+
+    min_spec <- if (identical(col_type, "numeric")) {
+      .parse_bound_spec(col_def$min, default_inclusive = col_def$min_inclusive %||% TRUE, side = "min")
+    } else NULL
+    max_spec <- if (identical(col_type, "numeric")) {
+      .parse_bound_spec(col_def$max, default_inclusive = col_def$max_inclusive %||% TRUE, side = "max")
+    } else NULL
+
+    col_default <- col_def$default %||% if (identical(col_type, "logical")) TRUE
+    else if (identical(col_type, "numeric")) 0 else ""
+
+    col_eps <- if (identical(col_type, "numeric")) .resolve_eps(col_def$eps %||% eps, col_def$step) else NULL
+    col_mode <- col_def$invalid_action %||% if (
+      identical(tolower(as.character(col_def$validate_fun %||% "")), "clamp") ||
+      inherits(col_def$validate_fun, "bw_clamping_fun")
+    ) "clamp" else NULL
+
     col_specs[[col_id]] <- list(
       id = col_id,
       name = col_def$name %||% col_id,
-      type = if (is.logical(col_def$type) || identical(col_def$type, "logical")) "logical"
-             else if (is.numeric(col_def$type) || identical(col_def$type, "numeric")) "numeric"
-             else "character",
-      default = col_def$default %||% if (is.logical(col_def$type) || identical(col_def$type, "logical")) TRUE
-                                     else if (is.numeric(col_def$type) || identical(col_def$type, "numeric")) 0 else "",
-      min = col_def$min,
-      max = col_def$max,
+      type = col_type,
+      default = col_default,
+      min = if (!is.null(min_spec)) min_spec$value else NULL,
+      min_inclusive = if (!is.null(min_spec)) min_spec$inclusive else TRUE,
+      max = if (!is.null(max_spec)) max_spec$value else NULL,
+      max_inclusive = if (!is.null(max_spec)) max_spec$inclusive else TRUE,
       step = col_def$step,
+      eps = col_eps,
+      allow_na = isTRUE(col_def$allow_na),
+      allow_empty = if (is.null(col_def$allow_empty)) TRUE else isTRUE(col_def$allow_empty),
+      pattern = col_def$pattern,
+      invalid_action = col_mode,
+      choices = col_def$choices,
       width = col_def$width
     )
+    reg_cols[[col_id]] <- utils::modifyList(col_specs[[col_id]], list(validate_fun = col_def$validate_fun))
   }
+
+  update_arg <- match.arg(tolower(updateOn[1]), c("change", "blur"))
+  debounce_val <- .validate_debounce_ms(debounce_ms)
+  invalid_action_arg <- if (missing(invalid_action)) NULL else match.arg(invalid_action)
 
   initial_json <- jsonlite::toJSON(norm_data, dataframe = "rows", auto_unbox = TRUE, null = "null")
   cols_json <- jsonlite::toJSON(col_specs, auto_unbox = TRUE, null = "null")
@@ -118,7 +165,26 @@ bindableTableInput <- function(inputId,
     if (!is.null(height)) paste0(" height: ", htmltools::validateCssUnit(height), ";") else ""
   )
 
-  htmltools::tagList(
+  label_tag <- if (!is.null(label)) {
+    lbl_children <- list(label)
+    if (!is.null(tooltip) && nzchar(tooltip)) {
+      lbl_children <- c(lbl_children, list(
+        " ",
+        htmltools::tags$span(
+          `data-toggle` = "tooltip",
+          title = tooltip,
+          style = "margin-left: 4px; color: #64748b; cursor: help; font-weight: normal;",
+          htmltools::HTML("&#9432;")
+        )
+      ))
+    }
+    htmltools::tags$label(class = "bindable-table-label", lbl_children)
+  } else NULL
+
+  resolved_action_for_attr <- invalid_action_arg %||% "modal"
+  effective_val_attr <- isTRUE(validate) && !identical(resolved_action_for_attr, "none")
+
+  base_widget <- htmltools::tagList(
     htmltools::singleton(
       htmltools::tags$head(
         htmltools::tags$link(rel = "stylesheet", type = "text/css", href = "bindableWidgets/bindable_table.css"),
@@ -129,14 +195,46 @@ bindableTableInput <- function(inputId,
       id = inputId,
       class = "bindable-table-widget",
       style = style_attr,
+      title = if (!is.null(tooltip) && nzchar(tooltip)) tooltip else NULL,
       `data-input-id` = inputId,
       `data-allow-grouping` = if (is_grouping_allowed) "true" else "false",
       `data-enable-groups` = if (is_grouping_allowed) "true" else "false",
-      if (!is.null(label)) htmltools::tags$label(class = "bindable-table-label", label),
+      `data-bw-validate` = if (effective_val_attr) "1" else "0",
+      `data-bw-label` = label %||% inputId,
+      `data-bw-invalid-action` = resolved_action_for_attr,
+      `data-bw-update-on` = update_arg,
+      `data-bw-debounce-ms` = if (!is.null(debounce_val)) format(debounce_val, trim = TRUE, scientific = FALSE) else NULL,
+      `data-bw-notify-adjust` = if (isTRUE(notify_on_adjust)) "1" else "0",
+      label_tag,
       htmltools::tags$script(type = "application/json", class = "bindable-table-schema", htmltools::HTML(cols_json)),
       htmltools::tags$script(type = "application/json", class = "bindable-table-initial-data", htmltools::HTML(initial_json)),
       htmltools::tags$div(class = "bindable-table-container")
     )
+  )
+
+  .finalize_widget_registration(
+    tag = base_widget,
+    inputId = inputId,
+    type = "table",
+    label = label %||% inputId,
+    value = norm_data,
+    columns = reg_cols,
+    eps = eps,
+    subgroups = subgroups,
+    bind = bind,
+    validate = validate,
+    validate_fun = validate_fun,
+    updateOn = update_arg,
+    debounce_ms = debounce_val,
+    finite = FALSE,
+    allow_na = FALSE,
+    fallback = fallback %||% norm_data,
+    invalid_action = invalid_action_arg,
+    notify_on_adjust = notify_on_adjust,
+    on_invalid = on_invalid,
+    message = message,
+    tooltip = NULL,
+    help = help
   )
 }
 

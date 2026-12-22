@@ -197,3 +197,183 @@ test_that("load_settings skips bind = FALSE controls and blocks invalid file ent
   unlink(tmp_json)
   clear_registry()
 })
+
+test_that("open bounds, clamp shorthand, eps step fallback, and invalid_action = 'none' work cleanly", {
+  clear_registry()
+
+  # Flipping bound operators must error immediately
+  expect_error(numericInput2("bad_min", "Bad", value = 1, min = "<2"), "Invalid operator '<'")
+  expect_error(numericInput2("bad_max", "Bad", value = 1, max = ">80"), "Invalid operator '>'")
+
+  # validate_fun = "clamp" reads min/max/step and defaults invalid_action to "clamp"
+  numericInput2("pos_num", "Pos", value = 2.5, min = ">2", max = "<10", step = 0.25,
+                validate_fun = "clamp")
+  rules <- get_registered_rules()
+  expect_equal(rules$pos_num$invalid_action, "clamp")
+  expect_equal(validate_value("pos_num", 2)$value, 2.25)
+  expect_equal(validate_value("pos_num", 10)$value, 9.75)
+  expect_true(validate_value("pos_num", 2.1)$ok)
+
+  # Plain bounds with validate_fun = NULL still validate strictly unless invalid_action = "none"
+  numericInput2("strict_num", "Strict", value = 1, min = ">0", max = 5, fallback = 1)
+  expect_false(validate_value("strict_num", 0)$ok)
+
+  # invalid_action = "none" (or validate = FALSE) opts out of enforcement while keeping rules registered
+  numericInput2("opt_out", "OptOut", value = 1, min = ">0", max = 5, invalid_action = "none")
+  expect_false(isTRUE(get_registered_validators()$opt_out))
+  expect_true(validate_value(bw_rule(min = ">0", max = 5, invalid_action = "none"), 0)$ok)
+
+  # custom debounce_ms configures self-controlled JS timer and validates invalid specs
+  tag <- numericInput2("deb_ok", "Deb", value = 1, min = 0, max = 10,
+                       updateOn = "change", debounce_ms = 500)
+  html <- as.character(tag)
+  expect_true(grepl('data-bw-debounce-ms="500"', html, fixed = TRUE))
+  expect_error(numericInput2("bad_deb", "Bad", value = 1, debounce_ms = -10), "finite number >= 0")
+  expect_error(numericInput2("bad_deb2", "Bad", value = 1, debounce_ms = NA_real_), "finite number >= 0")
+
+  clear_registry()
+})
+
+test_that("sliderInput2 supports open-bound discrete stops and explicit values vector", {
+  clear_registry()
+
+  # Open lower bound generates c(eps, 1, 2, 3, 4, 5)
+  sl_open <- sliderInput2("sl_open", "Open Slider", value = 1,
+                          min = ">0", max = 5, step = 1, eps = 0.01,
+                          validate_fun = "clamp")
+  sl_html <- as.character(sl_open)
+  expect_true(grepl("data-bw-values", sl_html, fixed = TRUE))
+  expect_true(grepl("0.01,1,2,3,4,5", sl_html, fixed = TRUE))
+  expect_equal(validate_value("sl_open", 0)$value, 0.01)
+  expect_true(validate_value("sl_open", 0.01)$ok)
+
+  # Explicit non-uniform values vector
+  sl_custom <- sliderInput2("sl_custom", "Custom Stops", value = 1,
+                            values = c(0.1, 0.5, 1, 2, 5, 10))
+  sl_custom_html <- as.character(sl_custom)
+  expect_true(grepl("0.1,0.5,1,2,5,10", sl_custom_html, fixed = TRUE))
+  expect_true(validate_value("sl_custom", 0.5)$ok)
+  expect_false(validate_value("sl_custom", 0.3)$ok)
+  expect_false(validate_value("sl_custom", 99)$ok)
+
+  clear_registry()
+})
+
+test_that("bindableTableInput supports column validation, bind=FALSE, clamping, server revert, and load_settings checks", {
+  clear_registry()
+
+  df0 <- data.frame(position = c(0, 90), speed = c(30, 100), label = c("Init", "End"), stringsAsFactors = FALSE)
+  tbl_tag <- bindableTableInput(
+    "proto",
+    data = df0,
+    columns = list(
+      position = list(type = "numeric", min = 0, max = 100),
+      speed    = list(type = "numeric", min = ">0", max = 100, step = 0.5),
+      label    = list(type = "character", allow_empty = FALSE, pattern = "^[A-Za-z0-9_ -]+$")
+    ),
+    updateOn = "blur",
+    debounce_ms = 300,
+    invalid_action = "revert",
+    tooltip = "Actuator steps",
+    help = "Valid position is 0..100"
+  )
+  tbl_html <- as.character(tbl_tag)
+  expect_true(grepl('data-bw-update-on="blur"', tbl_html, fixed = TRUE))
+  expect_true(grepl('data-bw-debounce-ms="300"', tbl_html, fixed = TRUE))
+  expect_true(grepl('title="Actuator steps"', tbl_html, fixed = TRUE))
+  expect_true(grepl('Valid position is 0..100', tbl_html, fixed = TRUE))
+
+  # Valid table passes
+  expect_true(validate_value("proto", df0)$ok)
+
+  # Out-of-bounds cell is rejected
+  bad_df <- df0
+  bad_df$position[2] <- 500
+  res_bad <- validate_value("proto", bad_df)
+  expect_false(res_bad$ok)
+  expect_true(grepl("position", res_bad$message))
+
+  # Open bound violation (speed = 0 for min = ">0") is rejected
+  zero_df <- df0
+  zero_df$speed[1] <- 0
+  expect_false(validate_value("proto", zero_df)$ok)
+
+  # Shorthand clamp on table clamps out-of-bounds numeric cells
+  bindableTableInput(
+    "proto_clamp",
+    data = df0,
+    columns = list(
+      position = list(type = "numeric", min = 0, max = 100),
+      speed    = list(type = "numeric", min = ">0", max = 100, step = 0.5)
+    ),
+    validate_fun = "clamp"
+  )
+  clamped <- validate_value("proto_clamp", data.frame(position = c(-5, 150), speed = c(0, 120)))
+  expect_true(clamped$ok)
+  expect_true(clamped$adjusted)
+  expect_equal(clamped$value$position, c(0, 100))
+  expect_equal(clamped$value$speed, c(0.5, 100))
+
+  # bind = FALSE table is skipped by bind_all_settings() preset save/load while bind_validators() guards it
+  bindableTableInput(
+    "proto_nobind",
+    data = df0,
+    columns = list(position = list(type = "numeric", min = 0, max = 100)),
+    bind = FALSE,
+    invalid_action = "revert"
+  )
+  tbl_server <- function(input, output, session) {
+    settings <- shiny::reactiveValues()
+    safe <- bind_validators(session, input, settings = NULL, default_invalid_action = "revert")
+    bind_all_settings(session, input, settings, default_invalid_action = "revert")
+    session$userData$settings <- settings
+    session$userData$safe <- safe
+  }
+  shiny::testServer(tbl_server, {
+    session$setInputs(proto_nobind = df0)
+    session$flushReact()
+    expect_null(session$userData$settings$proto_nobind)
+    expect_equal(nrow(session$userData$safe$proto_nobind), 2)
+
+    bad_tbl <- df0
+    bad_tbl$position[1] <- 999
+    session$setInputs(proto_nobind = bad_tbl)
+    session$flushReact()
+    expect_equal(session$userData$safe$proto_nobind$position, c(0, 90))
+  })
+
+  # load_settings validates bound table presets
+  clear_registry()
+  bindableTableInput(
+    "proto",
+    data = df0,
+    columns = list(position = list(type = "numeric", min = 0, max = 100))
+  )
+  tmp_rds <- tempfile(fileext = ".rds")
+  saveRDS(list(proto = bad_df), tmp_rds)
+  settings <- shiny::reactiveValues(proto = data.table::as.data.table(df0))
+  res_load <- load_settings(NULL, settings, tmp_rds, invalid_action = "warn_only")
+  expect_equal(shiny::isolate(settings$proto)$position, c(0, 90))
+  expect_true(!is.null(attr(res_load, "invalid_settings")$proto))
+  unlink(tmp_rds)
+
+  clear_registry()
+})
+
+test_that("unconstrained checkboxInput2, selectInput2, and textInput2 register cleanly", {
+  clear_registry()
+  cb <- checkboxInput2("cb_plain", "Plain Checkbox", value = FALSE)
+  sel <- selectInput2("sel_plain", "Plain Select", choices = c("A", "B"), selected = "A")
+  txt <- textInput2("txt_plain", "Plain Text", value = "")
+  expect_true(inherits(cb, "shiny.tag"))
+  expect_true(inherits(sel, "shiny.tag"))
+  expect_true(inherits(txt, "shiny.tag"))
+  expect_true(validate_value("cb_plain", TRUE)$ok)
+  expect_true(validate_value("sel_plain", "B")$ok)
+  expect_true(validate_value("txt_plain", "")$ok)
+  txt_abbr <- textInput2("txt_abbr", "", val = "SnapShotPrefix")
+  expect_true(grepl("SnapShotPrefix", as.character(txt_abbr), fixed = TRUE))
+  num_abbr <- numericInput2("num_abbr", "Num", val = 5, min = 0, max = 10)
+  expect_true(validate_value("num_abbr", 5)$ok)
+  clear_registry()
+})

@@ -238,23 +238,38 @@ server <- function(input, output, session) {
 shinyApp(ui, server)
 ```
 
-### Example 2: Custom `validate_fun` Return Modes & Open-Interval Clamping
+### Example 2: Custom `validate_fun` Return Modes, `"clamp"` Shorthand & Open Bounds
 
 `validate_fun(x)` supports returning:
 - `TRUE`: accept `x` as entered.
 - `FALSE` or `"Custom error message"`: reject and restore previous valid value (or `fallback`).
 - `bw_adjusted(new_val, message = ...)` or (for numeric inputs) a replacement number: update widget + `settings` to `new_val`.
+- `"clamp"`: automatically clamp numeric inputs (or numeric table columns) to `min`/`max` using `eps` (defaulting to `step`) and auto-select `invalid_action = "clamp"`.
 
 ```r
-# Clamp strictly positive open lower bound (> 0) up to 80
+# Open lower bound (> 0) up to 80 using shorthand clamping
 numericInput2("flow_rate", "Flow Rate", value = 10, min = ">0", max = 80,
-              validate_fun = bw_clamp(">0", 80, eps = 0.01),
-              notify_on_adjust = TRUE)
+              step = 0.01, validate_fun = "clamp", notify_on_adjust = TRUE)
 
-# Strict rejection with open lower bound (> 0 to 80 inclusive)
-numericInput2("gain", "Detector Gain", value = 2,
-              validate_fun = bw_range(">0", 80),
-              updateOn = "blur")
+# Discrete slider stops for open lower bound (> 0 to 5, step = 1, eps = 0.01)
+# Generates uniform slider stops: c(0.01, 1, 2, 3, 4, 5)
+sliderInput2("ratio_slider", "Ratio", value = 1, min = ">0", max = 5,
+             step = 1, eps = 0.01, validate_fun = "clamp")
+
+# Explicit non-uniform slider stops
+sliderInput2("gain_steps", "Gain", value = 1, values = c(0.1, 0.5, 1, 2, 5, 10))
+
+# Validated bindableTableInput with open/closed column bounds and blur commit
+bindableTableInput(
+  "protocol_steps",
+  data = data.frame(position = c(0, 50), speed = c(10, 40)),
+  columns = list(
+    position = list(type = "numeric", min = 0, max = 100),
+    speed    = list(type = "numeric", min = ">0", max = 100)
+  ),
+  updateOn = "blur",
+  invalid_action = "modal"
+)
 ```
 
 ### Example 3: Generic `validate_input()` Wrapper for Plain Shiny Widgets
@@ -298,9 +313,9 @@ shiny::runApp(system.file("examples/03_validation_demo", package = "BindableWidg
 | | `textInput2()` | Bindable & validated text input (`pattern`, `allow_empty`, `updateOn`) |
 | | `selectInput2()` | Bindable select / multi-select input |
 | | `checkboxInput2()` | Bindable boolean checkbox |
-| | `sliderInput2()` | Bindable slider / range slider |
+| | `sliderInput2()` | Bindable slider / range slider supporting open bounds & custom `values` stops |
 | | `validate_input()` | Generic wrapper adding validation & blur triggers to plain Shiny widgets |
-| | `bindableTableInput()` | Interactive tabular sequencer with grouping and repeats |
+| | `bindableTableInput()` | Interactive tabular sequencer with column/repeat validation, blur commit, and tooltips |
 | | `updateBindableTableInput()` | Push updated data.table to the client table widget |
 | **Validation & Rules** | `bind_validators()` | Standalone server validation with `last_valid` caching and modal recovery |
 | | `bw_rule()` | Construct declarative rule specs |

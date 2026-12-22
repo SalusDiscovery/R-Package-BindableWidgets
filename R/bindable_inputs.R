@@ -14,6 +14,7 @@
 #' @param step Interval to use when stepping through values.
 #' @param width The width of the input, e.g. \code{'400px'} or \code{'100\%'}.
 #' @param subgroups Optional character vector of setting subgroups this input belongs to.
+#' @param ... Reserved (prevents partial-name collisions such as `val =` with `validate`).
 #' @param bind Logical; if `TRUE` (default), bind to `settings` in [bind_all_settings()],
 #'   [save_settings()], and [load_settings()]. Set `FALSE` for calibration/hardware
 #'   configs that should be validated without entering assay parameter presets.
@@ -29,12 +30,14 @@
 #'   debouncer, manages timing in JS, and validates before committing.
 #' @param min_inclusive Logical; whether numeric `min` is inclusive (default `TRUE`).
 #' @param max_inclusive Logical; whether numeric `max` is inclusive (default `TRUE`).
+#' @param eps Optional small positive tolerance (`> 0`) used when clamping open bounds such as `min = ">0"`
+#'   (defaults to `step` if finite `> 0`, else `1e-6`).
 #' @param allow_na Logical; whether blank/`NA` values are allowed (default `FALSE`).
 #' @param fallback Recovery value used if invalid input occurs before any prior valid
 #'   value has been cached (defaults to `value`, or set e.g. `0`).
 #' @param invalid_action Recovery mode when invalid: `"modal"` (popup dialog + reset
 #'   to cached previous valid value or fallback), `"notify"` (toast + reset),
-#'   `"revert"` (silent reset), or `"clamp"`.
+#'   `"revert"` (silent reset), `"clamp"` (clamp to bounds), or `"none"` (opt out).
 #' @param notify_on_adjust Logical; show notification if `validate_fun` adjusts the value.
 #' @param on_invalid Optional callback `function(info)` invoked on rejection with fields
 #'   `id`, `label`, `raw_value`, `reset_value`, `message`, and `source`.
@@ -81,6 +84,7 @@ numericInput2 <- function(inputId,
                           step = NA,
                           width = NULL,
                           subgroups = character(0),
+                          ...,
                           bind = TRUE,
                           validate = TRUE,
                           validate_fun = NULL,
@@ -88,20 +92,22 @@ numericInput2 <- function(inputId,
                           debounce_ms = NULL,
                           min_inclusive = TRUE,
                           max_inclusive = TRUE,
+                          eps = NULL,
                           allow_na = FALSE,
                           fallback = NULL,
-                          invalid_action = c("modal", "notify", "revert", "clamp"),
+                          invalid_action = c("modal", "notify", "revert", "clamp", "none"),
                           notify_on_adjust = FALSE,
                           on_invalid = NULL,
                           message = NULL,
                           tooltip = NULL,
                           help = NULL) {
-  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
-  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive, side = "max")
   html_min <- if (!is.null(min_spec) && is.finite(min_spec$value)) min_spec$value else NA
   html_max <- if (!is.null(max_spec) && is.finite(max_spec$value)) max_spec$value else NA
 
   update_arg <- match.arg(tolower(updateOn[1]), c("change", "blur"))
+  invalid_action_arg <- if (missing(invalid_action)) NULL else match.arg(invalid_action)
   widget <- shiny::numericInput(
     inputId = inputId,
     label = label,
@@ -123,6 +129,8 @@ numericInput2 <- function(inputId,
     max = max,
     min_inclusive = min_inclusive,
     max_inclusive = max_inclusive,
+    step = step,
+    eps = eps,
     subgroups = subgroups,
     bind = bind,
     validate = validate,
@@ -132,7 +140,7 @@ numericInput2 <- function(inputId,
     finite = TRUE,
     allow_na = allow_na,
     fallback = fallback,
-    invalid_action = match.arg(invalid_action),
+    invalid_action = invalid_action_arg,
     notify_on_adjust = notify_on_adjust,
     on_invalid = on_invalid,
     message = message,
@@ -170,6 +178,7 @@ textInput2 <- function(inputId,
                        width = NULL,
                        placeholder = NULL,
                        subgroups = character(0),
+                       ...,
                        bind = TRUE,
                        validate = TRUE,
                        validate_fun = NULL,
@@ -178,13 +187,14 @@ textInput2 <- function(inputId,
                        allow_empty = TRUE,
                        pattern = NULL,
                        fallback = NULL,
-                       invalid_action = c("modal", "notify", "revert"),
+                       invalid_action = c("modal", "notify", "revert", "none"),
                        notify_on_adjust = FALSE,
                        on_invalid = NULL,
                        message = NULL,
                        tooltip = NULL,
                        help = NULL) {
   update_arg <- match.arg(tolower(updateOn[1]), c("change", "blur"))
+  invalid_action_arg <- if (missing(invalid_action)) NULL else match.arg(invalid_action)
   widget <- shiny::textInput(
     inputId = inputId,
     label = label,
@@ -209,7 +219,7 @@ textInput2 <- function(inputId,
     allow_empty = allow_empty,
     pattern = pattern,
     fallback = fallback,
-    invalid_action = match.arg(invalid_action),
+    invalid_action = invalid_action_arg,
     notify_on_adjust = notify_on_adjust,
     on_invalid = on_invalid,
     message = message,
@@ -244,18 +254,20 @@ selectInput2 <- function(inputId,
                          width = NULL,
                          size = NULL,
                          subgroups = character(0),
+                         ...,
                          bind = TRUE,
                          validate = TRUE,
                          validate_fun = NULL,
                          allow_empty = TRUE,
                          fallback = NULL,
-                         invalid_action = c("modal", "notify", "revert"),
+                         invalid_action = c("modal", "notify", "revert", "none"),
                          notify_on_adjust = FALSE,
                          on_invalid = NULL,
                          message = NULL,
                          tooltip = NULL,
                          help = NULL) {
   type <- if (isTRUE(multiple)) "select-multiple" else "select"
+  invalid_action_arg <- if (missing(invalid_action)) NULL else match.arg(invalid_action)
   widget <- shiny::selectInput(
     inputId = inputId,
     label = label,
@@ -283,7 +295,7 @@ selectInput2 <- function(inputId,
     updateOn = "change",
     allow_empty = allow_empty,
     fallback = fallback,
-    invalid_action = match.arg(invalid_action),
+    invalid_action = invalid_action_arg,
     notify_on_adjust = notify_on_adjust,
     on_invalid = on_invalid,
     message = message,
@@ -307,17 +319,19 @@ checkboxInput2 <- function(inputId,
                            value = FALSE,
                            width = NULL,
                            subgroups = character(0),
+                           ...,
                            bind = TRUE,
                            validate = TRUE,
                            validate_fun = NULL,
                            fallback = NULL,
-                           invalid_action = c("modal", "notify", "revert"),
+                           invalid_action = c("modal", "notify", "revert", "none"),
                            notify_on_adjust = FALSE,
                            on_invalid = NULL,
                            message = NULL,
                            tooltip = NULL,
                            help = NULL) {
   widget <- shiny::checkboxInput(inputId = inputId, label = label, value = value, width = width)
+  invalid_action_arg <- if (missing(invalid_action)) NULL else match.arg(invalid_action)
 
   .finalize_widget_registration(
     tag = widget,
@@ -331,7 +345,7 @@ checkboxInput2 <- function(inputId,
     validate_fun = validate_fun,
     updateOn = "change",
     fallback = fallback %||% isTRUE(value),
-    invalid_action = match.arg(invalid_action),
+    invalid_action = invalid_action_arg,
     notify_on_adjust = notify_on_adjust,
     on_invalid = on_invalid,
     message = message,
@@ -340,15 +354,55 @@ checkboxInput2 <- function(inputId,
   )
 }
 
+#' @noRd
+.build_open_slider_values <- function(min_spec, max_spec, step = NULL, eps = NULL) {
+  lo <- min_spec$value
+  hi <- max_spec$value
+  if (!is.finite(lo) || !is.finite(hi) || lo >= hi) {
+    stop("sliderInput2(): Open-bound slider requires finite `min < max`.", call. = FALSE)
+  }
+  lo_inc <- isTRUE(min_spec$inclusive)
+  hi_inc <- isTRUE(max_spec$inclusive)
+
+  st <- if (!is.null(step) && is.numeric(step) && length(step) == 1L && is.finite(step) && step > 0) {
+    as.numeric(step)
+  } else {
+    (hi - lo) / 100
+  }
+
+  eff_eps <- if (!is.null(eps)) {
+    .resolve_eps(eps)
+  } else if (st < (hi - lo)) {
+    st
+  } else {
+    (hi - lo) * 0.01
+  }
+
+  grid <- seq(from = lo, to = hi, by = st)
+  tol <- 1e-12
+  grid <- grid[grid > (lo + tol) & grid < (hi - tol)]
+
+  vals <- numeric(0)
+  vals <- c(vals, if (lo_inc) lo else lo + eff_eps)
+  vals <- c(vals, grid)
+  vals <- c(vals, if (hi_inc) hi else hi - eff_eps)
+  vals <- sort(unique(round(vals, digits = 12)))
+  vals[vals >= lo & vals <= hi]
+}
+
 #' Bindable Slider Input
 #'
 #' A drop-in replacement for [shiny::sliderInput()] that registers itself with the
-#' BindableWidgets state and validation manager.
+#' BindableWidgets state and validation manager. Supports both uniform numeric ranges
+#' (\code{min}/\code{max}) and explicit discrete stop vectors (\code{values}, or open
+#' bounds like \code{min = ">0", max = 5, step = 1, eps = 0.01} which auto-build clean
+#' stops \code{c(0.01, 1, 2, 3, 4, 5)}).
 #'
 #' @inheritParams numericInput2
-#' @param min The minimum value (inclusive).
-#' @param max The maximum value (inclusive).
-#' @param value The initial value of the slider.
+#' @param min The minimum value (numeric scalar, relational string like `">0"`, or `NA` when `values` is supplied).
+#' @param max The maximum value (numeric scalar, relational string like `"<5"`, or `NA` when `values` is supplied).
+#' @param value The initial value of the slider (or 2-element vector for range slider).
+#' @param values Optional numeric or character vector of explicit slider stops (spaced uniformly along the bar).
 #' @param step Specifies the interval between each slider value.
 #' @param round `TRUE` to round all values to the nearest integer.
 #' @param ticks `FALSE` to hide tick marks, `TRUE` to show them.
@@ -365,10 +419,12 @@ checkboxInput2 <- function(inputId,
 #' @export
 sliderInput2 <- function(inputId,
                          label,
-                         min,
-                         max,
+                         min = NA,
+                         max = NA,
                          value,
+                         values = NULL,
                          step = NULL,
+                         eps = NULL,
                          round = FALSE,
                          ticks = TRUE,
                          animate = FALSE,
@@ -380,24 +436,88 @@ sliderInput2 <- function(inputId,
                          timezone = NULL,
                          dragRange = TRUE,
                          subgroups = character(0),
+                         ...,
                          bind = TRUE,
                          validate = TRUE,
                          validate_fun = NULL,
                          debounce_ms = NULL,
                          fallback = NULL,
-                         invalid_action = c("modal", "notify", "revert", "clamp"),
+                         invalid_action = c("modal", "notify", "revert", "clamp", "none"),
                          notify_on_adjust = FALSE,
                          on_invalid = NULL,
                          message = NULL,
                          tooltip = NULL,
-                         help = NULL,
-                         ...) {
-  widget <- shiny::sliderInput(
-    inputId = inputId, label = label, min = min, max = max, value = value,
-    step = step, round = round, ticks = ticks,
-    animate = animate, width = width, sep = sep, pre = pre, post = post,
-    timeFormat = timeFormat, timezone = timezone, dragRange = dragRange
+                         help = NULL) {
+  invalid_action_arg <- if (missing(invalid_action)) NULL else match.arg(invalid_action)
+
+  min_spec <- if (is.null(values)) .parse_bound_spec(min, side = "min") else NULL
+  max_spec <- if (is.null(values)) .parse_bound_spec(max, side = "max") else NULL
+  has_open <- is.null(values) && (
+    (!is.null(min_spec) && !isTRUE(min_spec$inclusive)) ||
+    (!is.null(max_spec) && !isTRUE(max_spec$inclusive))
   )
+
+  discrete_vals <- NULL
+  values_str <- NULL
+  values_json <- NULL
+  reg_min <- min
+  reg_max <- max
+
+  if (!is.null(values) || has_open) {
+    if (!is.null(values)) {
+      if (length(values) < 2L) {
+        stop("sliderInput2(): `values` must contain at least 2 entries.", call. = FALSE)
+      }
+      discrete_vals <- values
+    } else {
+      if (is.null(min_spec) || is.null(max_spec)) {
+        stop("sliderInput2(): Both `min` and `max` must be provided for sliders.", call. = FALSE)
+      }
+      discrete_vals <- .build_open_slider_values(min_spec, max_spec, step = step, eps = eps)
+    }
+
+    map_to_idx <- function(v) {
+      if (is.numeric(discrete_vals)) {
+        num_v <- suppressWarnings(as.numeric(v))
+        if (!is.finite(num_v)) return(0L)
+        which.min(abs(discrete_vals - num_v)) - 1L
+      } else {
+        m <- match(as.character(v), as.character(discrete_vals))
+        if (is.na(m)) 0L else (m - 1L)
+      }
+    }
+    idx_val <- vapply(value, map_to_idx, integer(1))
+    widget <- shiny::sliderInput(
+      inputId = inputId, label = label,
+      min = 0L, max = length(discrete_vals) - 1L, value = idx_val,
+      step = 1L, round = FALSE, ticks = ticks,
+      animate = animate, width = width, sep = sep, pre = pre, post = post,
+      timeFormat = timeFormat, timezone = timezone, dragRange = dragRange
+    )
+    values_str <- paste(as.character(discrete_vals), collapse = ",")
+    values_json <- as.character(jsonlite::toJSON(as.list(discrete_vals), auto_unbox = TRUE))
+
+    if (is.numeric(discrete_vals) && is.null(values)) {
+      reg_min <- min
+      reg_max <- max
+    } else if (is.numeric(discrete_vals)) {
+      reg_min <- min(discrete_vals, na.rm = TRUE)
+      reg_max <- max(discrete_vals, na.rm = TRUE)
+    } else {
+      reg_min <- NULL
+      reg_max <- NULL
+    }
+  } else {
+    if (is.null(min_spec) || is.null(max_spec)) {
+      stop("sliderInput2(): `min` and `max` must be provided when `values` is NULL.", call. = FALSE)
+    }
+    widget <- shiny::sliderInput(
+      inputId = inputId, label = label, min = min_spec$value, max = max_spec$value, value = value,
+      step = step, round = round, ticks = ticks,
+      animate = animate, width = width, sep = sep, pre = pre, post = post,
+      timeFormat = timeFormat, timezone = timezone, dragRange = dragRange
+    )
+  }
 
   .finalize_widget_registration(
     tag = widget,
@@ -405,18 +525,23 @@ sliderInput2 <- function(inputId,
     type = "slider",
     label = label,
     value = value,
-    min = min,
-    max = max,
+    min = reg_min,
+    max = reg_max,
+    step = step,
+    eps = eps,
+    choices = if (!is.null(discrete_vals)) discrete_vals else NULL,
+    values_str = values_str,
+    values_json = values_json,
     subgroups = subgroups,
     bind = bind,
     validate = validate,
     validate_fun = validate_fun,
     updateOn = "change",
     debounce_ms = debounce_ms,
-    finite = TRUE,
+    finite = is.null(discrete_vals) || is.numeric(discrete_vals),
     allow_na = FALSE,
     fallback = fallback,
-    invalid_action = match.arg(invalid_action),
+    invalid_action = invalid_action_arg,
     notify_on_adjust = notify_on_adjust,
     on_invalid = on_invalid,
     message = message,
