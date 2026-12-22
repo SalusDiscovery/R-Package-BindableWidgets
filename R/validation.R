@@ -253,6 +253,19 @@ bw_range <- function(min = -Inf,
   }
 }
 
+#' @noRd
+.validate_debounce_ms <- function(debounce_ms) {
+  if (is.null(debounce_ms) || length(debounce_ms) == 0) return(NULL)
+  if (is.logical(debounce_ms) || length(debounce_ms) != 1L) {
+    stop("`debounce_ms` must be NULL or a single non-negative finite number.", call. = FALSE)
+  }
+  val <- suppressWarnings(as.numeric(debounce_ms))
+  if (!is.finite(val) || val < 0) {
+    stop("`debounce_ms` must be a finite number >= 0 (milliseconds).", call. = FALSE)
+  }
+  as.numeric(val)
+}
+
 #' Construct a Declarative Validation Rule for Bindable Widgets
 #'
 #' Encapsulates built-in type/range/pattern/choice rules, a custom \code{validate_fun},
@@ -279,19 +292,6 @@ bw_range <- function(min = -Inf,
 #'   a value to a replacement value (default \code{FALSE}).
 #' @param on_invalid Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list
 #'   with \code{id}, \code{label}, \code{raw_value}, \code{reset_value}, \code{message}, and \code{source}.
-#' @noRd
-.validate_debounce_ms <- function(debounce_ms) {
-  if (is.null(debounce_ms) || length(debounce_ms) == 0) return(NULL)
-  if (is.logical(debounce_ms) || length(debounce_ms) != 1L) {
-    stop("`debounce_ms` must be NULL or a single non-negative finite number.", call. = FALSE)
-  }
-  val <- suppressWarnings(as.numeric(debounce_ms))
-  if (!is.finite(val) || val < 0) {
-    stop("`debounce_ms` must be a finite number >= 0 (milliseconds).", call. = FALSE)
-  }
-  as.numeric(val)
-}
-
 #' @param updateOn Commit trigger for supported inputs: \code{"change"} or \code{"blur"} (Enter, Tab, or click-away).
 #' @param debounce_ms Optional custom debounce delay in milliseconds for text, numeric, and slider inputs.
 #'   When supplied for text/numeric inputs, BindableWidgets bypasses Shiny's internal 250 ms timer and
