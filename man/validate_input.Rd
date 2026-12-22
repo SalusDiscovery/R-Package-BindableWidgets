@@ -21,7 +21,7 @@ validate_input(
   fallback = NULL,
   invalid_action = c("modal", "notify", "revert", "clamp", "none"),
   eps = NULL,
-  notify_on_adjust = FALSE,
+  notify_on_correction = FALSE,
   on_invalid = NULL,
   message = NULL,
   bind = NULL,
@@ -68,7 +68,7 @@ replacement number. Also accepts a \code{\link{bw_rule}()} object.}
 
 \item{eps}{Optional positive tolerance used when clamping against open bounds (defaults to step or \code{1e-6}).}
 
-\item{notify_on_adjust}{Logical; show a notification when \code{validate_fun} adjusts a value.}
+\item{notify_on_correction}{Logical; show a notification when \code{validate_fun} adjusts a value.}
 
 \item{on_invalid}{Optional callback \code{function(info)} executed whenever invalid input is caught.}
 

@@ -375,5 +375,10 @@ test_that("unconstrained checkboxInput2, selectInput2, and textInput2 register c
   expect_true(grepl("SnapShotPrefix", as.character(txt_abbr), fixed = TRUE))
   num_abbr <- numericInput2("num_abbr", "Num", val = 5, min = 0, max = 10)
   expect_true(validate_value("num_abbr", 5)$ok)
+
+  num_corr <- numericInput2("num_corr", "Corrected", value = 5, min = ">0", max = 10,
+                            step = 0.5, validate_fun = "clamp", notify_on_correction = TRUE)
+  expect_true(grepl('data-bw-notify-adjust="1"', as.character(num_corr), fixed = TRUE))
+  expect_true(isTRUE(get_registered_rules()$num_corr$notify_on_correction))
   clear_registry()
 })

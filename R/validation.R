@@ -331,7 +331,7 @@ bw_range <- function(min = -Inf,
 #' @param invalid_action Recovery behavior on invalid input: \code{"modal"} (popup + revert to cached
 #'   previous valid or fallback), \code{"notify"} (toast + revert), \code{"revert"} (silent revert), or
 #'   \code{"clamp"} (clamp numeric bounds).
-#' @param notify_on_adjust Logical; if \code{TRUE}, show a notification when \code{validate_fun} adjusts
+#' @param notify_on_correction Logical; if \code{TRUE}, show a notification when \code{validate_fun} adjusts
 #'   a value to a replacement value (default \code{FALSE}).
 #' @param on_invalid Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list
 #'   with \code{id}, \code{label}, \code{raw_value}, \code{reset_value}, \code{message}, and \code{source}.
@@ -359,7 +359,7 @@ bw_rule <- function(min = NULL,
                     fallback = NULL,
                     invalid_action = NULL,
                     eps = NULL,
-                    notify_on_adjust = FALSE,
+                    notify_on_correction = FALSE,
                     on_invalid = NULL,
                     updateOn = NULL,
                     debounce_ms = NULL,
@@ -396,7 +396,7 @@ bw_rule <- function(min = NULL,
       fallback = fallback,
       invalid_action = invalid_action,
       eps = resolved_eps,
-      notify_on_adjust = isTRUE(notify_on_adjust),
+      notify_on_correction = isTRUE(notify_on_correction),
       on_invalid = on_invalid,
       updateOn = updateOn,
       debounce_ms = debounce_ms,
@@ -933,7 +933,7 @@ validate_settings <- function(values,
           node$attribs[["data-bw-label"]] <- label %||% target_id
           node$attribs[["data-bw-invalid-action"]] <- invalid_action %||% "modal"
           node$attribs[["data-bw-allow-na"]] <- if (isTRUE(rule$allow_na)) "1" else "0"
-          if (isTRUE(rule$notify_on_adjust)) {
+          if (isTRUE(rule$notify_on_correction)) {
             node$attribs[["data-bw-notify-adjust"]] <- "1"
           }
           if (!is.null(rule$eps) && is.finite(rule$eps)) {
@@ -1018,7 +1018,7 @@ validate_settings <- function(values,
                                           pattern = NULL,
                                           fallback = NULL,
                                           invalid_action = NULL,
-                                          notify_on_adjust = FALSE,
+                                          notify_on_correction = FALSE,
                                           on_invalid = NULL,
                                           message = NULL,
                                           tooltip = NULL,
@@ -1118,7 +1118,7 @@ validate_settings <- function(values,
         fallback = resolved_fallback,
         invalid_action = invalid_action,
         eps = resolved_eps,
-        notify_on_adjust = notify_on_adjust,
+        notify_on_correction = notify_on_correction,
         on_invalid = on_invalid,
         updateOn = updateOn,
         debounce_ms = debounce_ms,
@@ -1205,7 +1205,7 @@ validate_settings <- function(values,
 #' @param invalid_action Behavior when invalid: \code{"modal"} (default), \code{"notify"},
 #'   \code{"revert"}, \code{"clamp"}, or \code{"none"}.
 #' @param eps Optional positive tolerance used when clamping against open bounds (defaults to step or \code{1e-6}).
-#' @param notify_on_adjust Logical; show a notification when \code{validate_fun} adjusts a value.
+#' @param notify_on_correction Logical; show a notification when \code{validate_fun} adjusts a value.
 #' @param on_invalid Optional callback \code{function(info)} executed whenever invalid input is caught.
 #' @param message Optional custom error message string.
 #' @param bind Logical or \code{NULL}; whether to bind in \code{bind_all_settings()} (preserves existing binding if \code{NULL}).
@@ -1253,7 +1253,7 @@ validate_input <- function(widget,
                            fallback = NULL,
                            invalid_action = c("modal", "notify", "revert", "clamp", "none"),
                            eps = NULL,
-                           notify_on_adjust = FALSE,
+                           notify_on_correction = FALSE,
                            on_invalid = NULL,
                            message = NULL,
                            bind = NULL,
@@ -1300,7 +1300,7 @@ validate_input <- function(widget,
     pattern = pattern,
     fallback = fallback,
     invalid_action = invalid_action_arg,
-    notify_on_adjust = notify_on_adjust,
+    notify_on_correction = notify_on_correction,
     on_invalid = on_invalid,
     message = message
   )
@@ -1610,7 +1610,7 @@ bind_validators <- function(session,
 
           if (isTRUE(res$adjusted)) {
             .update_widget_value(session, id, wtype, final_val)
-            if (isTRUE(wrule$notify_on_adjust)) {
+            if (isTRUE(wrule$notify_on_correction)) {
               .show_validation_feedback(session, "notify", list(
                 id = id,
                 label = wrule$label %||% wmeta$label %||% id,

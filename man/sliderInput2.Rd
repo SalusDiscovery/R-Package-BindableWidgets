@@ -31,7 +31,7 @@ sliderInput2(
   debounce_ms = NULL,
   fallback = NULL,
   invalid_action = c("modal", "notify", "revert", "clamp", "none"),
-  notify_on_adjust = FALSE,
+  notify_on_correction = FALSE,
   on_invalid = NULL,
   message = NULL,
   tooltip = NULL,
@@ -102,7 +102,7 @@ value has been cached (defaults to `value`, or set e.g. `0`).}
 to cached previous valid value or fallback), `"notify"` (toast + reset),
 `"revert"` (silent reset), `"clamp"` (clamp to bounds), or `"none"` (opt out).}
 
-\item{notify_on_adjust}{Logical; show notification if `validate_fun` adjusts the value.}
+\item{notify_on_correction}{Logical; show notification if `validate_fun` adjusts the value.}
 
 \item{on_invalid}{Optional callback `function(info)` invoked on rejection with fields
 `id`, `label`, `raw_value`, `reset_value`, `message`, and `source`.}

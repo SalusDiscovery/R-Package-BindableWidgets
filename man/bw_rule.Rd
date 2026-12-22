@@ -20,7 +20,7 @@ bw_rule(
   fallback = NULL,
   invalid_action = NULL,
   eps = NULL,
-  notify_on_adjust = FALSE,
+  notify_on_correction = FALSE,
   on_invalid = NULL,
   updateOn = NULL,
   debounce_ms = NULL,
@@ -58,7 +58,7 @@ widgets—a finite replacement number.}
 previous valid or fallback), \code{"notify"} (toast + revert), \code{"revert"} (silent revert), or
 \code{"clamp"} (clamp numeric bounds).}
 
-\item{notify_on_adjust}{Logical; if \code{TRUE}, show a notification when \code{validate_fun} adjusts
+\item{notify_on_correction}{Logical; if \code{TRUE}, show a notification when \code{validate_fun} adjusts
 a value to a replacement value (default \code{FALSE}).}
 
 \item{on_invalid}{Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list

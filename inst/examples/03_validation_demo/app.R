@@ -37,7 +37,7 @@ ui <- fluidPage(
         eps = 1,
         updateOn = "blur",
         validate_fun = "clamp",
-        notify_on_adjust = TRUE,
+        notify_on_correction = TRUE,
         help = "Values <= 0 or > 1000 are automatically clamped instead of rejected."
       ),
       sliderInput2(

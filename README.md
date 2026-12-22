@@ -243,13 +243,13 @@ shinyApp(ui, server)
 `validate_fun(x)` supports returning:
 - `TRUE`: accept `x` as entered.
 - `FALSE` or `"Custom error message"`: reject and restore previous valid value (or `fallback`).
-- `bw_adjusted(new_val, message = ...)` or (for numeric inputs) a replacement number: update widget + `settings` to `new_val`.
+- `bw_adjusted(new_val, message = ...)` or (for numeric inputs) a replacement number: update widget + `settings` to `new_val` (set `notify_on_correction = TRUE` to show a warning toast whenever the value is automatically corrected or clamped; default `FALSE` updates silently).
 - `"clamp"`: automatically clamp numeric inputs (or numeric table columns) to `min`/`max` using `eps` (defaulting to `step`) and auto-select `invalid_action = "clamp"`.
 
 ```r
 # Open lower bound (> 0) up to 80 using shorthand clamping
 numericInput2("flow_rate", "Flow Rate", value = 10, min = ">0", max = 80,
-              step = 0.01, validate_fun = "clamp", notify_on_adjust = TRUE)
+              step = 0.01, validate_fun = "clamp", notify_on_correction = TRUE)
 
 # Discrete slider stops for open lower bound (> 0 to 5, step = 1, eps = 0.01)
 # Generates uniform slider stops: c(0.01, 1, 2, 3, 4, 5)
