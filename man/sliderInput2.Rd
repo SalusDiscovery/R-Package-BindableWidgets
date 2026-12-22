@@ -25,6 +25,7 @@ sliderInput2(
   bind = TRUE,
   validate = TRUE,
   validate_fun = NULL,
+  debounce_ms = NULL,
   fallback = NULL,
   invalid_action = c("modal", "notify", "revert", "clamp"),
   notify_on_adjust = FALSE,
@@ -80,6 +81,10 @@ and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].}
 \item{validate_fun}{Optional custom R validator `function(x)` returning `TRUE`,
 `FALSE` or an error string, [bw_adjusted()], or a replacement number. Helpers such
 as [bw_clamp()] and [bw_range()] are provided for convenience.}
+
+\item{debounce_ms}{Optional custom debounce delay in milliseconds (e.g. `800`, or `0` for
+immediate updates). When supplied, BindableWidgets bypasses Shiny's 250 ms internal
+debouncer, manages timing in JS, and validates before committing.}
 
 \item{fallback}{Recovery value used if invalid input occurs before any prior valid
 value has been cached (defaults to `value`, or set e.g. `0`).}

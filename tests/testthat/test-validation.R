@@ -100,6 +100,30 @@ test_that("validate_input wraps plain shiny::numericInput cleanly", {
   clear_registry()
 })
 
+test_that("custom debounce_ms configures self-controlled JS timer and validates invalid specs", {
+  clear_registry()
+  w_num <- numericInput2(
+    "deb_temp", "Debounced Temp", value = 55, min = 0, max = 80,
+    debounce_ms = 850
+  )
+  html_num <- as.character(w_num)
+  expect_match(html_num, 'data-update-on="blur"', fixed = TRUE)
+  expect_match(html_num, 'data-bw-trigger="debounced"', fixed = TRUE)
+  expect_match(html_num, 'data-bw-debounce-ms="850"', fixed = TRUE)
+  expect_equal(get_registered_meta()[["deb_temp"]]$debounce_ms, 850)
+
+  w_noval <- textInput2("deb_txt", "Notes", value = "ok", validate = FALSE, debounce_ms = 0)
+  html_noval <- as.character(w_noval)
+  expect_match(html_noval, 'data-bw-trigger="debounced"', fixed = TRUE)
+  expect_match(html_noval, 'data-bw-debounce-ms="0"', fixed = TRUE)
+  deps <- htmltools::htmlDependencies(w_noval)
+  expect_true(any(vapply(deps, function(d) identical(d$name, "bindable-inputs-validation"), logical(1))))
+
+  expect_error(numericInput2("bad_deb", "Bad", value = 1, debounce_ms = -10), "finite number >= 0")
+  expect_error(numericInput2("bad_deb2", "Bad", value = 1, debounce_ms = NA_real_), "finite number >= 0")
+  clear_registry()
+})
+
 test_that("bind_all_settings rejects out-of-range edits without contaminating settings and caches last valid", {
   clear_registry()
   rejected_events <- list()

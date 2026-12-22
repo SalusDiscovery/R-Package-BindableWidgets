@@ -1,7 +1,10 @@
 /**
- * BindableWidgets Client-Side Input Validation Gate
- * Pairs with Shiny's native data-update-on="blur" (or "change") and declarative
- * data-bw-* constraint attributes to block invalid values before WebSocket send.
+ * BindableWidgets Client-Side Input Validation & Debounce Gate
+ * - Enforces declarative data-bw-* bounds, regex patterns, and empty checks.
+ * - Maintains strict data-bw-last-valid invariant (updated ONLY on valid inputs)
+ *   so repeated invalid edits can never corrupt recovery state.
+ * - Supports custom data-bw-debounce-ms by using data-update-on="blur" under the hood
+ *   (bypassing Shiny's hardcoded 250ms debouncer) and managing a single clean timer.
  */
 (function() {
   'use strict';
@@ -24,6 +27,10 @@
     return Number.isFinite(num) ? num : null;
   }
 
+  function isValidated(el) {
+    return Boolean(el && el.getAttribute && el.getAttribute('data-bw-validate') === '1');
+  }
+
   function getResetValue(el) {
     if (el.dataset.bwLastValid !== undefined) {
       return el.dataset.bwLastValid;
@@ -34,7 +41,28 @@
     return '';
   }
 
+  function clearPendingDebounce(el) {
+    if (el && el._bwDebounceTimer) {
+      clearTimeout(el._bwDebounceTimer);
+      el._bwDebounceTimer = null;
+    }
+  }
+
+  function triggerShinyCommit(el) {
+    if (window.jQuery) {
+      // Invokes Shiny's native TextInputBindingBase blur handler (callback(false))
+      // immediately without blurring DOM focus or double-debouncing.
+      window.jQuery(el).triggerHandler('blur.textInputBinding');
+    } else {
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
   function validateElementDeclarative(el) {
+    if (!isValidated(el)) {
+      return { ok: true, value: el.value };
+    }
+
     const type = el.getAttribute('data-bw-type') || 'text';
     const label = el.getAttribute('data-bw-label') || el.id || 'Input';
     const raw = el.value;
@@ -93,7 +121,7 @@
               return { ok: false, raw: strVal, reason: label + ' does not match the required format.' };
             }
           } catch (e) {
-            // Leave regex validation to R if JS RegExp differs from PCRE
+            // Defer to server R PCRE regex check if syntax differs
           }
         }
       }
@@ -106,6 +134,8 @@
   function initValidatedElement(el) {
     if (!el || el.dataset.bwInitDone === '1') return;
     el.dataset.bwInitDone = '1';
+    if (!isValidated(el)) return;
+
     const res = validateElementDeclarative(el);
     if (res.ok) {
       el.dataset.bwLastValid = el.value;
@@ -114,9 +144,27 @@
     }
   }
 
+  function patchSliderRatePolicy() {
+    if (!window.Shiny || !window.Shiny.inputBindings || !window.Shiny.inputBindings.bindingNames) return;
+    const entry = window.Shiny.inputBindings.bindingNames['shiny.sliderInput'];
+    if (!entry || !entry.binding || entry.binding._bwDebouncePatched) return;
+
+    const binding = entry.binding;
+    const origGetRatePolicy = typeof binding.getRatePolicy === 'function' ? binding.getRatePolicy : null;
+    binding.getRatePolicy = function(el) {
+      const customMs = parseNumAttr(el, 'data-bw-debounce-ms');
+      if (customMs !== null) {
+        return customMs <= 0 ? null : { policy: 'debounce', delay: customMs };
+      }
+      return origGetRatePolicy ? origGetRatePolicy.call(this, el) : null;
+    };
+    binding._bwDebouncePatched = true;
+  }
+
   function initAll(root) {
+    patchSliderRatePolicy();
     const scope = root && root.querySelectorAll ? root : document;
-    scope.querySelectorAll('[data-bw-validate="1"]').forEach(initValidatedElement);
+    scope.querySelectorAll('[data-bw-validate="1"], [data-bw-debounce-ms]').forEach(initValidatedElement);
   }
 
   function emitClientInvalid(el, reason, rawValue, resetValue) {
@@ -137,48 +185,56 @@
     }
   }
 
+  function tryClampNumeric(el) {
+    const action = el.getAttribute('data-bw-invalid-action') || 'modal';
+    const type = el.getAttribute('data-bw-type') || 'text';
+    if (action !== 'clamp' || (type !== 'numeric' && type !== 'slider')) return false;
+
+    const num = Number(el.value);
+    const minVal = parseNumAttr(el, 'data-bw-min');
+    const maxVal = parseNumAttr(el, 'data-bw-max');
+    const minInc = parseBoolAttr(el, 'data-bw-min-inc', true);
+    const maxInc = parseBoolAttr(el, 'data-bw-max-inc', true);
+    if (!Number.isFinite(num)) return false;
+
+    let clamped = num;
+    const eps = 1e-6;
+    if (minVal !== null && (minInc ? clamped < minVal : clamped <= minVal)) {
+      clamped = minInc ? minVal : (minVal + eps);
+    }
+    if (maxVal !== null && (maxInc ? clamped > maxVal : clamped >= maxVal)) {
+      clamped = maxInc ? maxVal : (maxVal - eps);
+    }
+    el.value = String(clamped);
+    el.dataset.bwLastValid = el.value;
+    return true;
+  }
+
   function enforceOnEvent(el, event) {
     initValidatedElement(el);
+    clearPendingDebounce(el);
 
     const res = validateElementDeclarative(el);
     if (res.ok) {
-      el.dataset.bwLastValid = el.value;
-      return;
-    }
-
-    const action = el.getAttribute('data-bw-invalid-action') || 'modal';
-    const type = el.getAttribute('data-bw-type') || 'text';
-    if (action === 'clamp' && (type === 'numeric' || type === 'slider')) {
-      const num = Number(el.value);
-      const minVal = parseNumAttr(el, 'data-bw-min');
-      const maxVal = parseNumAttr(el, 'data-bw-max');
-      const minInc = parseBoolAttr(el, 'data-bw-min-inc', true);
-      const maxInc = parseBoolAttr(el, 'data-bw-max-inc', true);
-      if (Number.isFinite(num)) {
-        let clamped = num;
-        const eps = 1e-6;
-        if (minVal !== null && (minInc ? clamped < minVal : clamped <= minVal)) {
-          clamped = minInc ? minVal : (minVal + eps);
-        }
-        if (maxVal !== null && (maxInc ? clamped > maxVal : clamped >= maxVal)) {
-          clamped = maxInc ? maxVal : (maxVal - eps);
-        }
-        if (minVal !== null && maxVal !== null && clamped >= minVal && clamped <= maxVal) {
-          el.value = String(clamped);
-          el.dataset.bwLastValid = el.value;
-          return;
-        }
+      if (isValidated(el)) {
+        el.dataset.bwLastValid = el.value;
       }
+      return true;
     }
 
-    // Invalid value: block Shiny from ever transmitting it over WebSocket
-    event.preventDefault();
-    event.stopImmediatePropagation();
+    if (tryClampNumeric(el)) {
+      return true;
+    }
 
+    // Invalid value: block Shiny from transmitting and restore strict last-valid invariant
+    if (event) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
     const resetVal = getResetValue(el);
     el.value = resetVal;
-
     emitClientInvalid(el, res.reason, res.raw, resetVal);
+    return false;
   }
 
   document.addEventListener('DOMContentLoaded', function() { initAll(document); });
@@ -192,7 +248,7 @@
     });
     window.jQuery(document).on('shiny:updateinput', function(ev) {
       const el = ev && ev.target;
-      if (el && el.getAttribute && el.getAttribute('data-bw-validate') === '1') {
+      if (el && isValidated(el)) {
         setTimeout(function() {
           const check = validateElementDeclarative(el);
           if (check.ok) {
@@ -201,24 +257,73 @@
         }, 0);
       }
     });
+    // Final WebSocket safety gate for standard updateOn="change" validated controls
+    window.jQuery(document).on('shiny:inputchanged', function(ev) {
+      const el = ev && ev.el;
+      if (!el || !isValidated(el)) return;
+      const res = validateElementDeclarative(el);
+      if (res.ok) {
+        el.dataset.bwLastValid = el.value;
+        return;
+      }
+      if (tryClampNumeric(el)) {
+        ev.value = Number(el.value);
+        return;
+      }
+      ev.preventDefault();
+      const resetVal = getResetValue(el);
+      el.value = resetVal;
+      emitClientInvalid(el, res.reason, res.raw, resetVal);
+    });
   }
+
+  // Self-controlled debounce timer for data-bw-trigger="debounced" inputs
+  document.addEventListener('input', function(event) {
+    const el = event.target;
+    if (!el || !el.getAttribute || el.getAttribute('data-bw-trigger') !== 'debounced') return;
+
+    initValidatedElement(el);
+    clearPendingDebounce(el);
+
+    const delayMs = parseNumAttr(el, 'data-bw-debounce-ms');
+    const waitMs = delayMs !== null ? Math.max(0, delayMs) : 250;
+
+    el._bwDebounceTimer = setTimeout(function() {
+      el._bwDebounceTimer = null;
+      const res = validateElementDeclarative(el);
+      if (res.ok) {
+        if (isValidated(el)) {
+          el.dataset.bwLastValid = el.value;
+        }
+        triggerShinyCommit(el);
+        return;
+      }
+      if (tryClampNumeric(el)) {
+        triggerShinyCommit(el);
+        return;
+      }
+      const resetVal = getResetValue(el);
+      el.value = resetVal;
+      emitClientInvalid(el, res.reason, res.raw, resetVal);
+    }, waitMs);
+  }, true);
 
   document.addEventListener('keydown', function(event) {
     const el = event.target;
-    if (!el || !el.getAttribute || el.getAttribute('data-bw-validate') !== '1') return;
+    if (!el || (!isValidated(el) && el.getAttribute('data-bw-trigger') !== 'debounced')) return;
     if (event.key !== 'Enter') return;
     enforceOnEvent(el, event);
   }, true);
 
   document.addEventListener('blur', function(event) {
     const el = event.target;
-    if (!el || !el.getAttribute || el.getAttribute('data-bw-validate') !== '1') return;
+    if (!el || (!isValidated(el) && el.getAttribute('data-bw-trigger') !== 'debounced')) return;
     enforceOnEvent(el, event);
   }, true);
 
   document.addEventListener('change', function(event) {
     const el = event.target;
-    if (!el || !el.getAttribute || el.getAttribute('data-bw-validate') !== '1') return;
+    if (!el || !isValidated(el)) return;
     if (el.getAttribute('data-update-on') === 'blur' && document.activeElement === el) {
       return;
     }

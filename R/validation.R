@@ -279,7 +279,24 @@ bw_range <- function(min = -Inf,
 #'   a value to a replacement value (default \code{FALSE}).
 #' @param on_invalid Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list
 #'   with \code{id}, \code{label}, \code{raw_value}, \code{reset_value}, \code{message}, and \code{source}.
+#' @noRd
+.validate_debounce_ms <- function(debounce_ms) {
+  if (is.null(debounce_ms) || length(debounce_ms) == 0) return(NULL)
+  if (is.logical(debounce_ms) || length(debounce_ms) != 1L) {
+    stop("`debounce_ms` must be NULL or a single non-negative finite number.", call. = FALSE)
+  }
+  val <- suppressWarnings(as.numeric(debounce_ms))
+  if (!is.finite(val) || val < 0) {
+    stop("`debounce_ms` must be a finite number >= 0 (milliseconds).", call. = FALSE)
+  }
+  as.numeric(val)
+}
+
 #' @param updateOn Commit trigger for supported inputs: \code{"change"} or \code{"blur"} (Enter, Tab, or click-away).
+#' @param debounce_ms Optional custom debounce delay in milliseconds for text, numeric, and slider inputs.
+#'   When supplied for text/numeric inputs, BindableWidgets bypasses Shiny's internal 250 ms timer and
+#'   validates before committing after \code{debounce_ms} ms of inactivity (e.g., \code{800}, or \code{0}
+#'   for immediate).
 #' @param label Optional human-readable field label used in modals and diagnostic messages.
 #'
 #' @return An object of class \code{"bw_rule"}.
@@ -300,6 +317,7 @@ bw_rule <- function(min = NULL,
                     notify_on_adjust = FALSE,
                     on_invalid = NULL,
                     updateOn = NULL,
+                    debounce_ms = NULL,
                     label = NULL) {
   if (!is.null(validate_fun) && !is.function(validate_fun)) {
     stop("`validate_fun` must be a function or NULL.", call. = FALSE)
@@ -311,6 +329,7 @@ bw_rule <- function(min = NULL,
     invalid_action <- match.arg(invalid_action, c("modal", "notify", "revert", "clamp", "ignore"))
   }
 
+  debounce_ms <- .validate_debounce_ms(debounce_ms)
   min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
   max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
 
@@ -332,6 +351,7 @@ bw_rule <- function(min = NULL,
       notify_on_adjust = isTRUE(notify_on_adjust),
       on_invalid = on_invalid,
       updateOn = updateOn,
+      debounce_ms = debounce_ms,
       label = label
     ),
     class = "bw_rule"
@@ -672,6 +692,7 @@ validate_settings <- function(values,
                                     target_id,
                                     type,
                                     update_on = "change",
+                                    debounce_ms = NULL,
                                     rule = NULL,
                                     validate = TRUE,
                                     fallback = NULL,
@@ -683,6 +704,8 @@ validate_settings <- function(values,
     type %in% c("numeric", "slider") ||
     (identical(type, "text") && (isFALSE(rule$allow_empty) || !is.null(rule$pattern)))
   )
+  uses_custom_debounce <- !is.null(debounce_ms) && (type %in% c("numeric", "text", "slider"))
+  needs_js_dep <- has_client_checks || uses_custom_debounce
 
   mutate_node <- function(node) {
     if (inherits(node, "shiny.tag")) {
@@ -705,7 +728,17 @@ validate_settings <- function(values,
           node$attribs[["title"]] <- tooltip
         }
         if (name %in% c("input", "textarea") && !(tolower(attribs$type %||% "") %in% c("checkbox", "radio"))) {
-          node$attribs[["data-update-on"]] <- update_on
+          if (uses_custom_debounce && !identical(type, "slider")) {
+            # Suppress Shiny's internal 250 ms keyup/input Debouncer; bindable_inputs.js runs the timer
+            node$attribs[["data-update-on"]] <- "blur"
+            node$attribs[["data-bw-trigger"]] <- "debounced"
+            node$attribs[["data-bw-debounce-ms"]] <- format(debounce_ms, trim = TRUE, scientific = FALSE)
+          } else {
+            node$attribs[["data-update-on"]] <- update_on
+            if (uses_custom_debounce) {
+              node$attribs[["data-bw-debounce-ms"]] <- format(debounce_ms, trim = TRUE, scientific = FALSE)
+            }
+          }
         }
         if (has_client_checks) {
           node$attribs[["data-bw-validate"]] <- "1"
@@ -751,7 +784,7 @@ validate_settings <- function(values,
     )
     out$children <- c(out$children, list(help_el))
   }
-  if (has_client_checks) {
+  if (needs_js_dep) {
     out <- htmltools::attachDependencies(out, .bindable_inputs_dep(), append = TRUE)
   }
   out
@@ -773,6 +806,7 @@ validate_settings <- function(values,
                                           validate = TRUE,
                                           validate_fun = NULL,
                                           updateOn = c("change", "blur"),
+                                          debounce_ms = NULL,
                                           finite = TRUE,
                                           allow_na = FALSE,
                                           allow_empty = NULL,
@@ -784,6 +818,7 @@ validate_settings <- function(values,
                                           message = NULL,
                                           tooltip = NULL,
                                           help = NULL) {
+  debounce_ms <- .validate_debounce_ms(debounce_ms)
   if (is.character(updateOn)) {
     updateOn <- tolower(updateOn[1])
     if (updateOn %in% c("tab_enter_blur", "enter_blur", "blur_enter")) {
@@ -833,6 +868,7 @@ validate_settings <- function(values,
         notify_on_adjust = notify_on_adjust,
         on_invalid = on_invalid,
         updateOn = updateOn,
+        debounce_ms = debounce_ms,
         label = label %||% inputId
       )
     }
@@ -844,7 +880,8 @@ validate_settings <- function(values,
     min = if (!is.null(min_spec)) min_spec$value else NULL,
     max = if (!is.null(max_spec)) max_spec$value else NULL,
     choices = choices,
-    updateOn = updateOn
+    updateOn = updateOn,
+    debounce_ms = debounce_ms
   )
 
   register_input(
@@ -862,6 +899,7 @@ validate_settings <- function(values,
     target_id = inputId,
     type = type,
     update_on = updateOn,
+    debounce_ms = debounce_ms,
     rule = rule_obj,
     validate = isTRUE(validate),
     fallback = resolved_fallback,
@@ -895,6 +933,8 @@ validate_settings <- function(values,
 #'   replacement number. Also accepts a \code{\link{bw_rule}()} object.
 #' @param trigger Commit trigger: \code{"blur"} (Enter, Tab, or click-away; alias
 #'   \code{"tab_enter_blur"}) or \code{"change"}. Defaults to \code{"blur"}.
+#' @param debounce_ms Optional custom debounce delay (ms) for numeric, text, and slider widgets
+#'   (bypassing Shiny's built-in 250 ms timer for text/numeric inputs).
 #' @param min Optional numeric or string lower bound (automatically inferred from numeric widgets if \code{NULL}).
 #' @param max Optional numeric or string upper bound (automatically inferred from numeric widgets if \code{NULL}).
 #' @param min_inclusive Logical; whether numeric \code{min} is inclusive (default \code{TRUE}).
@@ -942,6 +982,7 @@ validate_settings <- function(values,
 validate_input <- function(widget,
                            validate_fun = NULL,
                            trigger = c("blur", "change", "tab_enter_blur"),
+                           debounce_ms = NULL,
                            min = NULL,
                            max = NULL,
                            min_inclusive = TRUE,
@@ -992,6 +1033,7 @@ validate_input <- function(widget,
     validate = validate,
     validate_fun = validate_fun,
     updateOn = trigger,
+    debounce_ms = debounce_ms,
     finite = finite,
     allow_na = allow_na,
     allow_empty = allow_empty,

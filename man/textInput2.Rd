@@ -15,6 +15,7 @@ textInput2(
   validate = TRUE,
   validate_fun = NULL,
   updateOn = c("change", "blur"),
+  debounce_ms = NULL,
   allow_empty = TRUE,
   pattern = NULL,
   fallback = NULL,
@@ -52,6 +53,10 @@ as [bw_clamp()] and [bw_range()] are provided for convenience.}
 
 \item{updateOn}{Commit trigger: `"change"` (default) or `"blur"` (commit only on
 `Enter`, `Tab`, or moving focus out of the field).}
+
+\item{debounce_ms}{Optional custom debounce delay in milliseconds (e.g. `800`, or `0` for
+immediate updates). When supplied, BindableWidgets bypasses Shiny's 250 ms internal
+debouncer, manages timing in JS, and validates before committing.}
 
 \item{allow_empty}{Logical; set `FALSE` to disallow blank/whitespace-only entries (default `TRUE`).}
 

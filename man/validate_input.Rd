@@ -8,6 +8,7 @@ validate_input(
   widget,
   validate_fun = NULL,
   trigger = c("blur", "change", "tab_enter_blur"),
+  debounce_ms = NULL,
   min = NULL,
   max = NULL,
   min_inclusive = TRUE,
@@ -37,6 +38,9 @@ replacement number. Also accepts a \code{\link{bw_rule}()} object.}
 
 \item{trigger}{Commit trigger: \code{"blur"} (Enter, Tab, or click-away; alias
 \code{"tab_enter_blur"}) or \code{"change"}. Defaults to \code{"blur"}.}
+
+\item{debounce_ms}{Optional custom debounce delay (ms) for numeric, text, and slider widgets
+(bypassing Shiny's built-in 250 ms timer for text/numeric inputs).}
 
 \item{min}{Optional numeric or string lower bound (automatically inferred from numeric widgets if \code{NULL}).}
 
