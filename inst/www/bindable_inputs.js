@@ -137,27 +137,12 @@
     }
   }
 
-  function enforceOnEvent(el, event, fromEnter) {
+  function enforceOnEvent(el, event) {
     initValidatedElement(el);
-
-    if (event.type === 'blur' && el._bwSkipNextBlur) {
-      el._bwSkipNextBlur = false;
-      event.stopImmediatePropagation();
-      return;
-    }
 
     const res = validateElementDeclarative(el);
     if (res.ok) {
       el.dataset.bwLastValid = el.value;
-      if (fromEnter && el.getAttribute('data-update-on') === 'blur') {
-        // Sync DOM focus cleanly when Enter commits a valid edit
-        setTimeout(function() {
-          if (document.activeElement === el) {
-            el._bwSkipNextBlur = true;
-            el.blur();
-          }
-        }, 0);
-      }
       return;
     }
 
@@ -193,11 +178,6 @@
     const resetVal = getResetValue(el);
     el.value = resetVal;
 
-    if (fromEnter) {
-      el._bwSkipNextBlur = true;
-      el.blur();
-    }
-
     emitClientInvalid(el, res.reason, res.raw, resetVal);
   }
 
@@ -227,13 +207,13 @@
     const el = event.target;
     if (!el || !el.getAttribute || el.getAttribute('data-bw-validate') !== '1') return;
     if (event.key !== 'Enter') return;
-    enforceOnEvent(el, event, true);
+    enforceOnEvent(el, event);
   }, true);
 
   document.addEventListener('blur', function(event) {
     const el = event.target;
     if (!el || !el.getAttribute || el.getAttribute('data-bw-validate') !== '1') return;
-    enforceOnEvent(el, event, false);
+    enforceOnEvent(el, event);
   }, true);
 
   document.addEventListener('change', function(event) {
@@ -242,6 +222,6 @@
     if (el.getAttribute('data-update-on') === 'blur' && document.activeElement === el) {
       return;
     }
-    enforceOnEvent(el, event, false);
+    enforceOnEvent(el, event);
   }, true);
 })();
