@@ -4,12 +4,14 @@
 \alias{setWidgetState}
 \title{Toggle the Enabled / Disabled State of UI Inputs}
 \usage{
-setWidgetState(enabled = TRUE, ids = character(0))
+setWidgetState(enabled = TRUE, ids = character(0), include_unbound = TRUE)
 }
 \arguments{
 \item{enabled}{Logical; if `TRUE`, enables the inputs; if `FALSE`, disables them.}
 
 \item{ids}{Character vector of input IDs to toggle. If omitted or empty, all registered inputs are toggled.}
+
+\item{include_unbound}{Logical; if `TRUE` (default) and `ids` is empty, also toggle widgets registered with `bind = FALSE`.}
 }
 \value{
 Invisibly returns `ids`.

@@ -4,7 +4,15 @@
 \alias{register_input}
 \title{Register a Bindable Widget in the Registry}
 \usage{
-register_input(inputId, type, subgroups = character(0))
+register_input(
+  inputId,
+  type,
+  subgroups = character(0),
+  bind = TRUE,
+  validate = TRUE,
+  meta = NULL,
+  rule = NULL
+)
 }
 \arguments{
 \item{inputId}{Character string, the input widget ID.}
@@ -12,13 +20,25 @@ register_input(inputId, type, subgroups = character(0))
 \item{type}{Character string, type classification (e.g. "numeric", "text", "checkbox", "select", "slider", "table").}
 
 \item{subgroups}{Character vector of setting subgroups this input belongs to.}
+
+\item{bind}{Logical; if \code{TRUE} (default), include this widget in \code{settings}
+synchronization, \code{save_settings()}, and \code{load_settings()}.}
+
+\item{validate}{Logical; if \code{TRUE} (default), include this widget in
+\code{bind_validators()} / validation enforcement.}
+
+\item{meta}{Optional named list of widget metadata (e.g. \code{label}, \code{default},
+\code{min}, \code{max}, \code{choices}, \code{updateOn}).}
+
+\item{rule}{Optional \code{\link{bw_rule}} validation specification.}
 }
 \value{
-Invisibly returns the updated registry list.
+Invisibly returns the updated registry state list.
 }
 \description{
-Records widget type and organizational subgroup memberships for automated
-two-way state binding and settings persistence.
+Records widget type, organizational subgroup memberships, binding participation,
+and optional validation metadata/rules for automated state synchronization,
+validation, and settings persistence.
 }
 \examples{
 register_input("temperature_target", "numeric", c("thermal", "hardware"))

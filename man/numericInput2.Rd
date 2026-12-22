@@ -12,7 +12,21 @@ numericInput2(
   max = NA,
   step = NA,
   width = NULL,
-  subgroups = character(0)
+  subgroups = character(0),
+  bind = TRUE,
+  validate = TRUE,
+  validate_fun = NULL,
+  updateOn = c("change", "blur"),
+  min_inclusive = TRUE,
+  max_inclusive = TRUE,
+  allow_na = FALSE,
+  fallback = NULL,
+  invalid_action = c("modal", "notify", "revert", "clamp"),
+  notify_on_adjust = FALSE,
+  on_invalid = NULL,
+  message = NULL,
+  tooltip = NULL,
+  help = NULL
 )
 }
 \arguments{
@@ -22,27 +36,90 @@ numericInput2(
 
 \item{value}{Initial value.}
 
-\item{min}{Minimum allowed value.}
+\item{min}{Minimum allowed value (numeric scalar or relational string such as `">0"`).}
 
-\item{max}{Maximum allowed value.}
+\item{max}{Maximum allowed value (numeric scalar or relational string such as `"<80"`).}
 
 \item{step}{Interval to use when stepping through values.}
 
 \item{width}{The width of the input, e.g. \code{'400px'} or \code{'100\%'}.}
 
 \item{subgroups}{Optional character vector of setting subgroups this input belongs to.}
+
+\item{bind}{Logical; if `TRUE` (default), bind to `settings` in [bind_all_settings()],
+[save_settings()], and [load_settings()]. Set `FALSE` for calibration/hardware
+configs that should be validated without entering assay parameter presets.}
+
+\item{validate}{Logical; if `TRUE` (default), validate against `min`/`max`, finiteness,
+and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].}
+
+\item{validate_fun}{Optional custom R validator `function(x)` returning `TRUE`,
+`FALSE` or an error string, [bw_adjusted()], or a replacement number. Helpers such
+as [bw_clamp()] and [bw_range()] are provided for convenience.}
+
+\item{updateOn}{Commit trigger: `"change"` (default) or `"blur"` (commit only on
+`Enter`, `Tab`, or moving focus out of the field).}
+
+\item{min_inclusive}{Logical; whether numeric `min` is inclusive (default `TRUE`).}
+
+\item{max_inclusive}{Logical; whether numeric `max` is inclusive (default `TRUE`).}
+
+\item{allow_na}{Logical; whether blank/`NA` values are allowed (default `FALSE`).}
+
+\item{fallback}{Recovery value used if invalid input occurs before any prior valid
+value has been cached (defaults to `value`, or set e.g. `0`).}
+
+\item{invalid_action}{Recovery mode when invalid: `"modal"` (popup dialog + reset
+to cached previous valid value or fallback), `"notify"` (toast + reset),
+`"revert"` (silent reset), or `"clamp"`.}
+
+\item{notify_on_adjust}{Logical; show notification if `validate_fun` adjusts the value.}
+
+\item{on_invalid}{Optional callback `function(info)` invoked on rejection with fields
+`id`, `label`, `raw_value`, `reset_value`, `message`, and `source`.}
+
+\item{message}{Optional override error message when invalid.}
+
+\item{tooltip}{Optional hover tooltip string attached to the label/input.}
+
+\item{help}{Optional inline hint string or HTML tag rendered beneath the input.}
 }
 \value{
 A numeric input control that can be added to a UI definition.
 }
 \description{
 A drop-in replacement for [shiny::numericInput()] that registers itself with the
-BindableWidgets state manager, enabling automatic two-way synchronization and
-serialization via [bind_all_settings()], [save_settings()], and [load_settings()].
+BindableWidgets state and validation manager, supporting optional two-way
+synchronization (\code{bind = TRUE}), automatic bounds/custom validation
+(\code{validate = TRUE}), commit-on-blur (\code{updateOn = "blur"}), tooltips,
+inline help hints, and modal recovery to the cached previous valid value.
 }
 \examples{
 if (interactive()) {
   library(shiny)
-  numericInput2("gain", "Detector Gain", value = 1.0, min = 0.1, max = 10, subgroups = "camera")
+  ui <- fluidPage(
+    numericInput2(
+      inputId = "block_temp",
+      label = "Heater Block Temp (C)",
+      value = 70,
+      min = 0,
+      max = 80,
+      step = 0.1,
+      updateOn = "blur",
+      fallback = 0,
+      invalid_action = "modal",
+      tooltip = "Commits only on Enter, Tab, or click-away (0-80 C).",
+      on_invalid = function(info) {
+        message("Rejected ", info$raw_value, "; reverted to ", info$reset_value)
+      }
+    ),
+    verbatimTextOutput("safe_temp")
+  )
+  server <- function(input, output, session) {
+    # Standalone validation without a settings container (use bind_all_settings() if binding)
+    safe <- bind_validators(session, input)
+    output$safe_temp <- renderPrint(safe$block_temp)
+  }
+  shinyApp(ui, server)
 }
 }

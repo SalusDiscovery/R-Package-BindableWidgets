@@ -7,5 +7,6 @@
 clear_registry()
 }
 \description{
-Resets the internal registry of registered widget types and subgroups.
+Resets the internal registry of registered widget types, subgroups, bindings,
+validators, rules, and metadata.
 }

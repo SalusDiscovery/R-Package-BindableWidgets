@@ -9,7 +9,12 @@ bind_all_settings(
   input,
   settings,
   input_types = NULL,
-  input_subgroups = NULL
+  input_subgroups = NULL,
+  input_rules = NULL,
+  input_bindings = NULL,
+  input_validators = NULL,
+  default_invalid_action = c("modal", "notify", "revert", "clamp"),
+  on_invalid = NULL
 )
 }
 \arguments{
@@ -22,9 +27,21 @@ bind_all_settings(
 \item{input_types}{Optional named list of input types. Defaults to \code{\link{get_registered_types}()}.}
 
 \item{input_subgroups}{Optional named list of subgroups. Defaults to \code{\link{get_registered_subgroups}()}.}
+
+\item{input_rules}{Optional named list of \code{\link{bw_rule}} overrides.}
+
+\item{input_bindings}{Optional named list of logical \code{bind} flags overriding the registry.}
+
+\item{input_validators}{Optional named list of logical \code{validate} flags overriding the registry.}
+
+\item{default_invalid_action}{Default UI action when invalid input is caught:
+\code{"modal"} (default), \code{"notify"}, \code{"revert"}, or \code{"clamp"}.}
+
+\item{on_invalid}{Optional global callback \code{function(info)} invoked alongside per-widget hooks
+whenever invalid input is rejected.}
 }
 \value{
-Invisibly returns the list of bound input IDs.
+Invisibly returns the character vector of bound (\code{bind = TRUE}) input IDs.
 }
 \description{
 Establishes continuous two-way synchronization between Shiny UI input widgets
@@ -33,6 +50,7 @@ the reactive values container (and any designated subgroups) is updated immediat
 }
 \examples{
 if (interactive()) {
+  library(shiny)
   server <- function(input, output, session) {
     settings <- reactiveValues()
     bind_all_settings(session, input, settings)

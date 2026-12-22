@@ -12,8 +12,6 @@ sliderInput2(
   value,
   step = NULL,
   round = FALSE,
-  format = NULL,
-  locale = "us",
   ticks = TRUE,
   animate = FALSE,
   width = NULL,
@@ -24,6 +22,16 @@ sliderInput2(
   timezone = NULL,
   dragRange = TRUE,
   subgroups = character(0),
+  bind = TRUE,
+  validate = TRUE,
+  validate_fun = NULL,
+  fallback = NULL,
+  invalid_action = c("modal", "notify", "revert", "clamp"),
+  notify_on_adjust = FALSE,
+  on_invalid = NULL,
+  message = NULL,
+  tooltip = NULL,
+  help = NULL,
   ...
 )
 }
@@ -42,15 +50,11 @@ sliderInput2(
 
 \item{round}{`TRUE` to round all values to the nearest integer.}
 
-\item{format}{Deprecated in Shiny, included for compatibility.}
-
-\item{locale}{The locale to use for formatting.}
-
 \item{ticks}{`FALSE` to hide tick marks, `TRUE` to show them.}
 
 \item{animate}{`TRUE` to show a simple animation control.}
 
-\item{width}{The width of the input.}
+\item{width}{The width of the input, e.g. \code{'400px'} or \code{'100\%'}.}
 
 \item{sep}{Separator between thousands.}
 
@@ -66,12 +70,41 @@ sliderInput2(
 
 \item{subgroups}{Optional character vector of setting subgroups this input belongs to.}
 
-\item{...}{Additional arguments passed to [shiny::sliderInput()].}
+\item{bind}{Logical; if `TRUE` (default), bind to `settings` in [bind_all_settings()],
+[save_settings()], and [load_settings()]. Set `FALSE` for calibration/hardware
+configs that should be validated without entering assay parameter presets.}
+
+\item{validate}{Logical; if `TRUE` (default), validate against `min`/`max`, finiteness,
+and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].}
+
+\item{validate_fun}{Optional custom R validator `function(x)` returning `TRUE`,
+`FALSE` or an error string, [bw_adjusted()], or a replacement number. Helpers such
+as [bw_clamp()] and [bw_range()] are provided for convenience.}
+
+\item{fallback}{Recovery value used if invalid input occurs before any prior valid
+value has been cached (defaults to `value`, or set e.g. `0`).}
+
+\item{invalid_action}{Recovery mode when invalid: `"modal"` (popup dialog + reset
+to cached previous valid value or fallback), `"notify"` (toast + reset),
+`"revert"` (silent reset), or `"clamp"`.}
+
+\item{notify_on_adjust}{Logical; show notification if `validate_fun` adjusts the value.}
+
+\item{on_invalid}{Optional callback `function(info)` invoked on rejection with fields
+`id`, `label`, `raw_value`, `reset_value`, `message`, and `source`.}
+
+\item{message}{Optional override error message when invalid.}
+
+\item{tooltip}{Optional hover tooltip string attached to the label/input.}
+
+\item{help}{Optional inline hint string or HTML tag rendered beneath the input.}
+
+\item{...}{Additional arguments reserved for forward compatibility.}
 }
 \value{
 A slider control that can be added to a UI definition.
 }
 \description{
 A drop-in replacement for [shiny::sliderInput()] that registers itself with the
-BindableWidgets state manager.
+BindableWidgets state and validation manager.
 }

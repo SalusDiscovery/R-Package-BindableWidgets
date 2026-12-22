@@ -4,10 +4,12 @@
 \alias{get_registered_types}
 \title{Retrieve All Registered Input Types}
 \usage{
-get_registered_types(custom_types = NULL)
+get_registered_types(custom_types = NULL, bound_only = FALSE)
 }
 \arguments{
 \item{custom_types}{Optional named list of types to override or supplement package registry.}
+
+\item{bound_only}{Logical; if \code{TRUE}, return only inputs registered with \code{bind = TRUE}.}
 }
 \value{
 Named list of input types keyed by input ID.

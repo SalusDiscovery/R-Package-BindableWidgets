@@ -14,7 +14,8 @@ bindableTableInput(
   enable_groups = TRUE,
   subgroups = character(0),
   width = "100\%",
-  height = NULL
+  height = NULL,
+  ...
 )
 }
 \arguments{

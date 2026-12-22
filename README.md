@@ -21,8 +21,10 @@ In non-trivial Shiny applications—such as instrument controllers, scientific p
 
 `BindableWidgets` bridges this gap:
 - **Drop-in Widgets**: Add a `'2'` to your input names (`numericInput2`, etc.) and provide optional `subgroups`.
-- **One-Line State Binding**: `bind_all_settings(session, input, settings)` creates continuous two-way synchronization between the UI and your central `reactiveValues()` container.
-- **Automated Preset Loading**: `load_settings(session, settings, "config.json")` reads the file, updates your `settings` container, and automatically pushes updated values back to all UI widgets.
+- **Decoupled Binding (`bind`) & Validation (`validate`)**: Keep `bind = TRUE` for assay parameters synced into `settings`, or set `bind = FALSE` for instrument calibration inputs so they still get validation, tooltips, `updateOn = "blur"`, and `setWidgetState()` without entering saved presets.
+- **Built-In Validation, Caching & Recovery**: Every widget can require `Enter`/`Tab`/focus-out (`updateOn = "blur"`), enforce bounds (`min`/`max`, open intervals like `">0"`, regex `pattern`, or custom `validate_fun`), automatically cache the last valid value across both browser DOM and Shiny session, pop a modal (`invalid_action = "modal"`), and invoke your `on_invalid` hook.
+- **One-Line State Binding**: `bind_all_settings(session, input, settings)` creates continuous two-way synchronization between the UI and your central `reactiveValues()` container (or use `bind_validators(session, input)` standalone when no `settings` container is needed).
+- **Validated Preset Loading**: `load_settings(session, settings, "config.json")` validates disk presets against your rules before updating `settings` or UI widgets.
 - **Full JSON & RDS Persistence**: Clean serialization with audit metadata (timestamp, user, version).
 - **Tabular Sequencer (`bindableTableInput`)**: Interactive table with cell editing, multi-row grouping, loop repeat counts, and `expand_protocol()` compiler.
 
@@ -192,6 +194,85 @@ setWidgetState(enabled = TRUE)
 
 ---
 
+## Validation, Caching & Recovery Guide
+
+Base Shiny widgets (`shiny::numericInput()`, `shiny::textInput()`) do **not** cache previous valid values—once an invalid value like `700` is submitted, `input$x` overwrites the prior value (`73`), and HTML `min`/`max` only constrains spinner buttons rather than typed numbers.
+
+`BindableWidgets` solves this across two synchronized layers:
+1. **Browser Client Gate (`bindable_inputs.js` + `updateOn = "blur"`):** Caches the last valid value (`data-bw-last-valid`) on the DOM element and, when `updateOn = "blur"` is set, waits for `Enter`, `Tab`, or moving focus out of the field. Invalid declarative inputs (`700`, empty/`NA`, regex failures) are stopped **before** leaving the browser, restored to the cached value, and reported to the server to show your modal/hook.
+2. **Server Validation Cache (`bind_validators()` / `bind_all_settings()`):** Caches `last_valid` per widget in `session$userData`, prevents rejected values from ever entering `settings`, runs custom R `validate_fun` closures and `load_settings()` file checks, restores both DOM + `settings`, pops the modal/toast, and triggers `on_invalid(info)`.
+
+### Example 1: Modal Popup & Automatic Reset to Previous Valid Value (No `settings` Binding Needed)
+
+```r
+library(shiny)
+library(BindableWidgets)
+
+ui <- fluidPage(
+  numericInput2(
+    inputId = "block_temp",
+    label = "Well Temperature (C)",
+    value = 73.0,
+    min = 0,
+    max = 80,
+    step = 0.1,
+    bind = FALSE,            # Do not include in assay settings() / save_settings()
+    updateOn = "blur",       # Commit only on Enter, Tab, or clicking outside the input
+    fallback = 0,            # Used only if no prior valid value has been cached
+    invalid_action = "modal",
+    tooltip = "Allowed range: 0 - 80 C",
+    help = "Press Enter or Tab to apply.",
+    on_invalid = function(info) {
+      message("Rejected ", info$raw_value, " for ", info$id, "; restored to ", info$reset_value)
+    }
+  ),
+  verbatimTextOutput("safe_temp")
+)
+
+server <- function(input, output, session) {
+  # Standalone validation (or call bind_all_settings(session, input, settings) if using settings)
+  safe <- bind_validators(session, input)
+  output$safe_temp <- renderPrint(safe$block_temp)
+}
+
+shinyApp(ui, server)
+```
+
+### Example 2: Custom `validate_fun` Return Modes & Open-Interval Clamping
+
+`validate_fun(x)` supports returning:
+- `TRUE`: accept `x` as entered.
+- `FALSE` or `"Custom error message"`: reject and restore previous valid value (or `fallback`).
+- `bw_adjusted(new_val, message = ...)` or (for numeric inputs) a replacement number: update widget + `settings` to `new_val`.
+
+```r
+# Clamp strictly positive open lower bound (> 0) up to 80
+numericInput2("flow_rate", "Flow Rate", value = 10, min = ">0", max = 80,
+              validate_fun = bw_clamp(">0", 80, eps = 0.01),
+              notify_on_adjust = TRUE)
+
+# Strict rejection with open lower bound (> 0 to 80 inclusive)
+numericInput2("gain", "Detector Gain", value = 2,
+              validate_fun = bw_range(">0", 80),
+              updateOn = "blur")
+```
+
+### Example 3: Generic `validate_input()` Wrapper for Plain Shiny Widgets
+
+If you already have a `shiny::numericInput()` or `shiny::textInput()`, wrap it with `validate_input()` (named `validate_input()` so it never masks `shiny::validate()`):
+
+```r
+validate_input(
+  shiny::textInput("cartridge_id", "Cartridge ID", value = "CART-01"),
+  trigger = "blur",
+  allow_empty = FALSE,
+  pattern = "^[A-Z0-9-]+$",
+  invalid_action = "modal"
+)
+```
+
+---
+
 ## Included Examples
 
 Run the bundled example applications:
@@ -202,6 +283,9 @@ shiny::runApp(system.file("examples/01_simple_app", package = "BindableWidgets")
 
 # 2. Hardware protocol sequencer with table grouping and repeats
 shiny::runApp(system.file("examples/02_protocol_sequencer", package = "BindableWidgets"))
+
+# 3. Validation, blur commit, clamping, and modal reset demo
+shiny::runApp(system.file("examples/03_validation_demo", package = "BindableWidgets"))
 ```
 
 ---
@@ -210,14 +294,20 @@ shiny::runApp(system.file("examples/02_protocol_sequencer", package = "BindableW
 
 | Category | Function | Description |
 | :--- | :--- | :--- |
-| **Widgets** | `numericInput2()` | Bindable numeric input with subgroup registration |
-| | `textInput2()` | Bindable text input with subgroup registration |
+| **Widgets** | `numericInput2()` | Bindable & validated numeric input (`bind`, `validate`, `updateOn`, tooltips/hints) |
+| | `textInput2()` | Bindable & validated text input (`pattern`, `allow_empty`, `updateOn`) |
 | | `selectInput2()` | Bindable select / multi-select input |
 | | `checkboxInput2()` | Bindable boolean checkbox |
 | | `sliderInput2()` | Bindable slider / range slider |
+| | `validate_input()` | Generic wrapper adding validation & blur triggers to plain Shiny widgets |
 | | `bindableTableInput()` | Interactive tabular sequencer with grouping and repeats |
 | | `updateBindableTableInput()` | Push updated data.table to the client table widget |
-| **State Management** | `bind_all_settings()` | Establishes continuous two-way reactive synchronization |
+| **Validation & Rules** | `bind_validators()` | Standalone server validation with `last_valid` caching and modal recovery |
+| | `bw_rule()` | Construct declarative rule specs |
+| | `bw_clamp()` / `clamp_value()` | Clamping validator factory & helper supporting closed/open bounds (`">0"`) |
+| | `bw_range()` / `bw_adjusted()` | Strict open/closed range helper & adjusted return wrapper |
+| | `validate_value()` / `validate_settings()` | Single-value and batch pre-flight validation against registered rules |
+| **State Management** | `bind_all_settings()` | Two-way binding (`bind = TRUE`) + validation (`validate = TRUE`) |
 | | `save_settings()` | Serializes state to RDS or JSON with metadata |
 | | `load_settings()` | Deserializes state and updates reactiveValues + UI |
 | | `export_settings_handler()` | Prepares download handler for settings export |

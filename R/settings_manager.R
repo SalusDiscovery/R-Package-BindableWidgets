@@ -38,76 +38,55 @@ rvsToList <- function(rv) {
 #' @param settings A Shiny \code{reactivevalues} object storing application settings.
 #' @param input_types Optional named list of input types. Defaults to \code{\link{get_registered_types}()}.
 #' @param input_subgroups Optional named list of subgroups. Defaults to \code{\link{get_registered_subgroups}()}.
+#' @param input_rules Optional named list of \code{\link{bw_rule}} overrides.
+#' @param input_bindings Optional named list of logical \code{bind} flags overriding the registry.
+#' @param input_validators Optional named list of logical \code{validate} flags overriding the registry.
+#' @param default_invalid_action Default UI action when invalid input is caught:
+#'   \code{"modal"} (default), \code{"notify"}, \code{"revert"}, or \code{"clamp"}.
+#' @param on_invalid Optional global callback \code{function(info)} invoked alongside per-widget hooks
+#'   whenever invalid input is rejected.
 #'
-#' @return Invisibly returns the list of bound input IDs.
+#' @return Invisibly returns the character vector of bound (\code{bind = TRUE}) input IDs.
 #' @export
 #'
 #' @examples
 #' if (interactive()) {
+#'   library(shiny)
 #'   server <- function(input, output, session) {
 #'     settings <- reactiveValues()
 #'     bind_all_settings(session, input, settings)
 #'   }
 #' }
-bind_all_settings <- function(session, input, settings, input_types = NULL, input_subgroups = NULL) {
+bind_all_settings <- function(session,
+                              input,
+                              settings,
+                              input_types = NULL,
+                              input_subgroups = NULL,
+                              input_rules = NULL,
+                              input_bindings = NULL,
+                              input_validators = NULL,
+                              default_invalid_action = c("modal", "notify", "revert", "clamp"),
+                              on_invalid = NULL) {
+  default_invalid_action <- match.arg(default_invalid_action)
+
   types <- get_registered_types(input_types)
-  subgroups <- get_registered_subgroups(input_subgroups)
+  bindings <- get_registered_bindings(input_bindings)
 
-  for (input_id in names(types)) {
-    type <- types[[input_id]]
+  bind_validators(
+    session = session,
+    input = input,
+    input_types = types,
+    input_rules = input_rules,
+    input_validators = input_validators,
+    default_invalid_action = default_invalid_action,
+    on_invalid = on_invalid,
+    settings = settings,
+    input_bindings = bindings,
+    input_subgroups = input_subgroups
+  )
 
-    # Skip buttons or action controls
-    if (type %in% c("button", "actionButton")) next
-
-    local({
-      id <- input_id
-      t  <- type
-      sg <- subgroups[[id]] %||% character(0)
-
-      # Initialization observer: prime reactiveValues with initial widget values
-      shiny::observe({
-        # Only initialize if not already set
-        if (is.null(settings[[id]])) {
-          settings[[id]] <- input[[id]]
-        }
-
-        # Set in all relevant subgroup lists
-        for (group_name in sg) {
-          if (is.null(settings[[group_name]])) {
-            settings[[group_name]] <- list()
-          }
-          settings[[group_name]][[id]] <- input[[id]]
-        }
-      })
-
-      # Synchronization observer: keep reactiveValues synchronized with UI changes
-      shiny::observeEvent(input[[id]], {
-        raw_val <- input[[id]]
-        val <- switch(
-          t,
-          "numeric"         = as.numeric(raw_val),
-          "slider"          = as.numeric(raw_val),
-          "checkbox"        = as.logical(raw_val),
-          "text"            = as.character(raw_val),
-          "select"          = as.character(raw_val),
-          "select-multiple" = as.character(raw_val),
-          "table"           = coerce_bindable_table_payload(raw_val),
-          "bindable_table"  = coerce_bindable_table_payload(raw_val),
-          raw_val           # fallback
-        )
-
-        settings[[id]] <- val
-        for (group_name in sg) {
-          if (is.null(settings[[group_name]])) {
-            settings[[group_name]] <- list()
-          }
-          settings[[group_name]][[id]] <- val
-        }
-      }, ignoreInit = TRUE)
-    })
-  }
-
-  invisible(names(types))
+  bound_ids <- names(types)[vapply(names(types), function(id) isTRUE(bindings[[id]] %||% TRUE), logical(1))]
+  invisible(bound_ids)
 }
 
 #' Save Application Settings to Disk
@@ -172,21 +151,47 @@ save_settings <- function(settings, file_path = "user_settings/current.rds",
 #' @param settings The Shiny \code{reactivevalues} object storing application settings.
 #' @param file_path Path to the RDS or JSON settings file.
 #' @param input_types Optional named list of input types. Defaults to \code{\link{get_registered_types}()}.
+#' @param input_rules Optional named list of \code{\link{bw_rule}} overrides.
+#' @param input_bindings Optional named list of logical \code{bind} flags.
+#' @param validate Logical; if \code{TRUE} (default), validate loaded entries against
+#'   registered rules before modifying \code{settings} or client widgets.
+#' @param invalid_action Feedback mode if a file contains invalid settings:
+#'   \code{"modal"} (default), \code{"notify"}, \code{"revert"}, or \code{"warn_only"}.
+#' @param fallback_values Optional named list of fallback values used if an invalid setting
+#'   is encountered when no prior valid setting exists.
+#' @param on_invalid Optional callback \code{function(info)} invoked for each invalid setting loaded.
 #'
-#' @return A character vector of any registered setting IDs that were missing from the file.
+#' @return A character vector of any bound (\code{bind = TRUE}) setting IDs that were missing from
+#'   the file, with an optional \code{"invalid_settings"} attribute naming any rejected entries.
 #' @export
 #'
 #' @examples
 #' if (interactive()) {
 #'   missing <- load_settings(session, settings, "my_config.json")
 #' }
-load_settings <- function(session, settings, file_path, input_types = NULL) {
+load_settings <- function(session,
+                          settings,
+                          file_path,
+                          input_types = NULL,
+                          input_rules = NULL,
+                          input_bindings = NULL,
+                          validate = TRUE,
+                          invalid_action = c("modal", "notify", "revert", "warn_only"),
+                          fallback_values = NULL,
+                          on_invalid = NULL) {
+  invalid_action <- match.arg(invalid_action)
+
   if (!file.exists(file_path)) {
     warning("Settings file does not exist: ", file_path)
     return(FALSE)
   }
 
   types <- get_registered_types(input_types)
+  bindings <- get_registered_bindings(input_bindings)
+  validators <- get_registered_validators()
+  rules <- get_registered_rules(input_rules)
+  meta_all <- get_registered_meta()
+  subgroups <- get_registered_subgroups()
 
   lst <- tryCatch({
     if (grepl("\\.json$", file_path, ignore.case = TRUE)) {
@@ -204,33 +209,120 @@ load_settings <- function(session, settings, file_path, input_types = NULL) {
   # Remove metadata wrapper if present
   lst$metadata <- NULL
 
-  registered_ids <- names(types)
+  # Only bound (bind = TRUE) widgets participate in settings save/load
+  registered_ids <- names(types)[vapply(names(types), function(id) isTRUE(bindings[[id]] %||% TRUE), logical(1))]
   missing_settings <- character(0)
+  invalid_entries <- list()
+
+  state <- .get_session_validation_state(session)
+  last_valid <- state$last_valid
 
   for (id in registered_ids) {
     if (!is.null(lst[[id]])) {
       val <- lst[[id]]
       type <- types[[id]] %||% "text"
+      wrule <- rules[[id]]
+      wmeta <- meta_all[[id]]
+      is_val <- isTRUE(validate) && isTRUE(validators[[id]] %||% TRUE) && !is.null(wrule)
+
+      final_val <- val
+      if (is_val && !(type %in% c("table", "bindable_table"))) {
+        res <- validate_value(wrule, val, meta = wmeta, type = type)
+        if (!isTRUE(res$ok)) {
+          current_setting <- if (inherits(settings, "reactivevalues")) {
+            shiny::isolate(settings[[id]])
+          } else {
+            settings[[id]]
+          }
+          reset_val <- if (!is.null(fallback_values) && !is.null(fallback_values[[id]])) {
+            .coerce_by_type(fallback_values[[id]], type)
+          } else if (exists(id, envir = last_valid, inherits = FALSE)) {
+            get(id, envir = last_valid, inherits = FALSE)
+          } else if (!is.null(current_setting)) {
+            current_setting
+          } else {
+            .resolve_reset_value(id, last_valid, wrule, wmeta, type)
+          }
+
+          assign(id, reset_val, envir = last_valid)
+          settings[[id]] <- reset_val
+          state$validated[[id]] <- reset_val
+          for (group_name in (subgroups[[id]] %||% character(0))) {
+            if (is.null(settings[[group_name]])) settings[[group_name]] <- list()
+            settings[[group_name]][[id]] <- reset_val
+          }
+          .update_widget_value(session, id, type, reset_val)
+
+          info <- list(
+            id = id,
+            label = wrule$label %||% wmeta$label %||% id,
+            raw_value = val,
+            reset_value = reset_val,
+            message = res$message %||% sprintf("Invalid preset value for %s.", id),
+            source = "load_settings"
+          )
+          invalid_entries[[id]] <- info
+          .invoke_invalid_hooks(wrule, on_invalid, info)
+          next
+        }
+        final_val <- res$value
+      }
+
       if (type %in% c("table", "bindable_table")) {
-        coerced <- coerce_bindable_table_payload(val)
+        coerced <- coerce_bindable_table_payload(final_val)
         settings[[id]] <- coerced
-        updateBindableTableInput(session, id, value = coerced)
+        assign(id, coerced, envir = last_valid)
+        state$validated[[id]] <- coerced
+        .update_widget_value(session, id, type, coerced)
       } else {
-        settings[[id]] <- val
-        switch(
-          type,
-          "numeric"         = shiny::updateNumericInput(session, id, value = as.numeric(val)),
-          "text"            = shiny::updateTextInput(session, id, value = as.character(val)),
-          "checkbox"        = shiny::updateCheckboxInput(session, id, value = as.logical(val)),
-          "select"          = shiny::updateSelectInput(session, id, selected = val),
-          "select-multiple" = shiny::updateSelectInput(session, id, selected = val),
-          "slider"          = shiny::updateSliderInput(session, id, value = as.numeric(val))
-        )
+        coerced_ok <- .coerce_by_type(final_val, type)
+        settings[[id]] <- coerced_ok
+        assign(id, coerced_ok, envir = last_valid)
+        state$validated[[id]] <- coerced_ok
+        for (group_name in (subgroups[[id]] %||% character(0))) {
+          if (is.null(settings[[group_name]])) settings[[group_name]] <- list()
+          settings[[group_name]][[id]] <- coerced_ok
+        }
+        .update_widget_value(session, id, type, coerced_ok)
       }
     } else {
       missing_settings <- c(missing_settings, id)
       warning(paste("Missing setting in loaded configuration file:", id))
     }
+  }
+
+  if (length(invalid_entries) > 0 && !is.null(session)) {
+    lines <- vapply(invalid_entries, function(e) {
+      sprintf("%s: rejected '%s', kept '%s' (%s)", e$label, as.character(e$raw_value), as.character(e$reset_value), e$message)
+    }, character(1))
+
+    if (identical(invalid_action, "modal")) {
+      tryCatch({
+        shiny::showModal(
+          shiny::modalDialog(
+            title = shiny::tagList(shiny::icon("exclamation-triangle"), " Invalid Settings Blocked in File"),
+            shiny::p("One or more values in the loaded settings file violated safety/validation rules and were reset:"),
+            shiny::tags$ul(lapply(lines, shiny::tags$li)),
+            easyClose = TRUE,
+            footer = shiny::modalButton("OK")
+          ),
+          session = session
+        )
+      }, error = function(e) NULL)
+    } else if (identical(invalid_action, "notify")) {
+      tryCatch({
+        shiny::showNotification(
+          paste("Blocked invalid settings in file:", paste(lines, collapse = "; ")),
+          type = "error",
+          duration = 10,
+          session = session
+        )
+      }, error = function(e) NULL)
+    }
+  }
+
+  if (length(invalid_entries) > 0) {
+    attr(missing_settings, "invalid_settings") <- invalid_entries
   }
 
   return(invisible(missing_settings))

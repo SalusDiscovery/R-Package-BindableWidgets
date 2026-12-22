@@ -10,7 +10,20 @@ textInput2(
   value = "",
   width = NULL,
   placeholder = NULL,
-  subgroups = character(0)
+  subgroups = character(0),
+  bind = TRUE,
+  validate = TRUE,
+  validate_fun = NULL,
+  updateOn = c("change", "blur"),
+  allow_empty = TRUE,
+  pattern = NULL,
+  fallback = NULL,
+  invalid_action = c("modal", "notify", "revert"),
+  notify_on_adjust = FALSE,
+  on_invalid = NULL,
+  message = NULL,
+  tooltip = NULL,
+  help = NULL
 )
 }
 \arguments{
@@ -18,18 +31,64 @@ textInput2(
 
 \item{label}{Display label for the control, or `NULL` for no label.}
 
-\item{value}{Initial value.}
+\item{value}{Initial character string value.}
 
-\item{width}{The width of the input, e.g. `'400px'`.}
+\item{width}{The width of the input, e.g. \code{'400px'} or \code{'100\%'}.}
 
 \item{placeholder}{A character string giving the user a hint as to what can be entered.}
 
 \item{subgroups}{Optional character vector of setting subgroups this input belongs to.}
+
+\item{bind}{Logical; if `TRUE` (default), bind to `settings` in [bind_all_settings()],
+[save_settings()], and [load_settings()]. Set `FALSE` for calibration/hardware
+configs that should be validated without entering assay parameter presets.}
+
+\item{validate}{Logical; if `TRUE` (default), validate against `min`/`max`, finiteness,
+and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].}
+
+\item{validate_fun}{Optional custom R validator `function(x)` returning `TRUE`,
+`FALSE` or an error string, [bw_adjusted()], or a replacement number. Helpers such
+as [bw_clamp()] and [bw_range()] are provided for convenience.}
+
+\item{updateOn}{Commit trigger: `"change"` (default) or `"blur"` (commit only on
+`Enter`, `Tab`, or moving focus out of the field).}
+
+\item{allow_empty}{Logical; set `FALSE` to disallow blank/whitespace-only entries (default `TRUE`).}
+
+\item{pattern}{Optional Perl-compatible regular expression that non-empty text must match.}
+
+\item{fallback}{Recovery value used if invalid input occurs before any prior valid
+value has been cached (defaults to `value`, or set e.g. `0`).}
+
+\item{invalid_action}{Recovery mode when invalid: `"modal"` (popup dialog + reset
+to cached previous valid value or fallback), `"notify"` (toast + reset),
+`"revert"` (silent reset), or `"clamp"`.}
+
+\item{notify_on_adjust}{Logical; show notification if `validate_fun` adjusts the value.}
+
+\item{on_invalid}{Optional callback `function(info)` invoked on rejection with fields
+`id`, `label`, `raw_value`, `reset_value`, `message`, and `source`.}
+
+\item{message}{Optional override error message when invalid.}
+
+\item{tooltip}{Optional hover tooltip string attached to the label/input.}
+
+\item{help}{Optional inline hint string or HTML tag rendered beneath the input.}
 }
 \value{
 A text input control that can be added to a UI definition.
 }
 \description{
-A drop-in replacement for [shiny::textInput()] that registers itself with the
-BindableWidgets state manager.
+A drop-in replacement for [shiny::textInput()] with optional state binding
+(\code{bind}), validation (\code{validate}, \code{pattern}, \code{allow_empty},
+\code{validate_fun}), commit-on-blur (\code{updateOn}), tooltips, and inline hints.
+}
+\examples{
+if (interactive()) {
+  textInput2(
+    "sample_id", "Sample ID", value = "S001",
+    allow_empty = FALSE, pattern = "^[A-Za-z0-9_-]+$",
+    updateOn = "blur", invalid_action = "modal"
+  )
+}
 }

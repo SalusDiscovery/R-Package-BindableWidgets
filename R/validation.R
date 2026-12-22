@@ -1,0 +1,1349 @@
+#' Parse Inclusive or Exclusive Numeric Bound Specification
+#'
+#' Converts either a scalar numeric bound or a relational string bound
+#' (e.g. \code{">0"}, \code{">=0"}, \code{"<80"}, \code{"<=80"}) into a
+#' normalized bound record.
+#'
+#' @param bound Numeric scalar, \code{NULL}/\code{NA}, or character bound string.
+#' @param default_inclusive Logical fallback inclusivity when \code{bound} is numeric.
+#' @return \code{NULL} if unbounded, or \code{list(value = numeric(1), inclusive = logical(1))}.
+#' @noRd
+.parse_bound_spec <- function(bound, default_inclusive = TRUE) {
+  if (is.null(bound) || length(bound) == 0) return(NULL)
+  if (length(bound) != 1L) {
+    stop("Bound specification must be a scalar numeric or string.", call. = FALSE)
+  }
+  if (is.character(bound)) {
+    s <- trimws(bound)
+    if (!nzchar(s)) return(NULL)
+    inc <- isTRUE(default_inclusive)
+    if (startsWith(s, ">=") || startsWith(s, "<=")) {
+      inc <- TRUE
+      s <- substring(s, 3L)
+    } else if (startsWith(s, ">") || startsWith(s, "<")) {
+      inc <- FALSE
+      s <- substring(s, 2L)
+    }
+    val <- suppressWarnings(as.numeric(trimws(s)))
+    if (is.na(val)) {
+      stop("Could not parse numeric bound from '", bound, "'.", call. = FALSE)
+    }
+    return(list(value = val, inclusive = inc))
+  }
+  if (is.logical(bound) && is.na(bound)) return(NULL)
+  val <- suppressWarnings(as.numeric(bound))
+  if (length(val) != 1L || is.na(val)) return(NULL)
+  list(value = val, inclusive = isTRUE(default_inclusive))
+}
+
+#' Format Numeric Bound Symbol for User-Facing Messages
+#' @noRd
+.format_bound <- function(spec, side = c("min", "max")) {
+  side <- match.arg(side)
+  op <- if (side == "min") {
+    if (isTRUE(spec$inclusive)) ">=" else ">"
+  } else {
+    if (isTRUE(spec$inclusive)) "<=" else "<"
+  }
+  paste0(op, " ", format(spec$value, trim = TRUE, scientific = FALSE))
+}
+
+#' Check Whether a Scalar Numeric Value Satisfies Min/Max Bounds
+#' @noRd
+.check_numeric_bounds <- function(num, min_spec = NULL, max_spec = NULL, label = "Input") {
+  if (!is.null(min_spec) && is.finite(min_spec$value)) {
+    bad_min <- if (isTRUE(min_spec$inclusive)) num < min_spec$value else num <= min_spec$value
+    if (bad_min) {
+      return(list(
+        ok = FALSE,
+        message = sprintf("%s must be %s (got %s).", label, .format_bound(min_spec, "min"), format(num, trim = TRUE))
+      ))
+    }
+  }
+  if (!is.null(max_spec) && is.finite(max_spec$value)) {
+    bad_max <- if (isTRUE(max_spec$inclusive)) num > max_spec$value else num >= max_spec$value
+    if (bad_max) {
+      return(list(
+        ok = FALSE,
+        message = sprintf("%s must be %s (got %s).", label, .format_bound(max_spec, "max"), format(num, trim = TRUE))
+      ))
+    }
+  }
+  list(ok = TRUE, message = NULL)
+}
+
+#' Wrap an Adjusted Replacement Value Returned by a Validator
+#'
+#' Use inside a custom \code{validate_fun} when you want validation to
+#' accept and write back a corrected value (such as trimmed text or a clamped number)
+#' unambiguously across any widget type, including character inputs where a bare
+#' string return is interpreted as a validation error message.
+#'
+#' @param value The replacement value to apply to the widget and bound settings.
+#' @param message Optional informational message describing the adjustment.
+#'
+#' @return An object of class \code{"bw_adjusted"}.
+#' @export
+#'
+#' @examples
+#' trim_nonempty <- function(x) {
+#'   cleaned <- trimws(x)
+#'   if (!nzchar(cleaned)) return("Sample ID cannot be blank.")
+#'   if (!identical(cleaned, x)) return(bw_adjusted(cleaned, "Trimmed whitespace."))
+#'   TRUE
+#' }
+bw_adjusted <- function(value, message = NULL) {
+  structure(
+    list(value = value, message = message),
+    class = "bw_adjusted"
+  )
+}
+
+#' Clamp a Numeric Value to Closed or Open Bounds
+#'
+#' Clamps numeric values cleanly to inclusive or exclusive lower/upper bounds.
+#' Supports both boolean inclusivity flags (\code{min_inclusive}, \code{max_inclusive})
+#' and convenient string endpoint expressions such as \code{">0"} or \code{"<80"}.
+#'
+#' @param x Numeric input value (or vector).
+#' @param min Lower bound: numeric scalar or relational string such as \code{">0"} or \code{">=0"}.
+#' @param max Upper bound: numeric scalar or relational string such as \code{"<80"} or \code{"<=80"}.
+#' @param min_inclusive Logical; whether numeric \code{min} is inclusive (default \code{TRUE}).
+#' @param max_inclusive Logical; whether numeric \code{max} is inclusive (default \code{TRUE}).
+#' @param eps Small positive step applied inward when clamping against an exclusive endpoint (default \code{1e-6}).
+#'
+#' @return Clamped numeric vector with non-finite entries preserved as \code{NA_real_}.
+#' @export
+#'
+#' @examples
+#' clamp_value(300, 0, 80)          # returns 80
+#' clamp_value(-5, 0, 80)           # returns 0
+#' clamp_value(0, ">0", 80)         # returns 1e-06 (strictly > 0)
+#' clamp_value(0, 0, 80, min_inclusive = FALSE, eps = 0.01) # returns 0.01
+clamp_value <- function(x,
+                        min = -Inf,
+                        max = Inf,
+                        min_inclusive = TRUE,
+                        max_inclusive = TRUE,
+                        eps = 1e-6) {
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+
+  lo <- if (!is.null(min_spec)) min_spec$value else -Inf
+  hi <- if (!is.null(max_spec)) max_spec$value else Inf
+  if (lo > hi) {
+    stop("clamp_value(): `min` cannot exceed `max`.", call. = FALSE)
+  }
+  lo_inc <- if (!is.null(min_spec)) min_spec$inclusive else TRUE
+  hi_inc <- if (!is.null(max_spec)) max_spec$inclusive else TRUE
+
+  if (length(x) == 0) return(numeric(0))
+  out <- suppressWarnings(as.numeric(x))
+  for (i in seq_along(out)) {
+    val <- out[[i]]
+    if (!is.finite(val)) {
+      out[[i]] <- NA_real_
+      next
+    }
+    if (is.finite(lo)) {
+      if (!lo_inc && val <= lo) {
+        val <- lo + eps
+      } else if (lo_inc && val < lo) {
+        val <- lo
+      }
+    }
+    if (is.finite(hi)) {
+      if (!hi_inc && val >= hi) {
+        val <- hi - eps
+      } else if (hi_inc && val > hi) {
+        val <- hi
+      }
+    }
+    out[[i]] <- val
+  }
+  out
+}
+
+#' Create a Clamping Validator Function for Numeric Widgets
+#'
+#' Factory helper returning a \code{validate_fun} closure suitable for
+#' \code{\link{numericInput2}()} or \code{\link{sliderInput2}()}. Out-of-range
+#' values are automatically clamped and applied back to the widget via \code{\link{bw_adjusted}()}.
+#'
+#' @inheritParams clamp_value
+#' @param message Optional custom adjustment notice string.
+#'
+#' @return A \code{function(x)} suitable for \code{validate_fun}.
+#' @export
+#'
+#' @examples
+#' clamp_0_80 <- bw_clamp(0, 80)
+#' clamp_0_80(300)  # bw_adjusted(80)
+#' clamp_0_80(55)   # TRUE
+bw_clamp <- function(min = -Inf,
+                     max = Inf,
+                     min_inclusive = TRUE,
+                     max_inclusive = TRUE,
+                     eps = 1e-6,
+                     message = NULL) {
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+
+  function(x) {
+    num <- suppressWarnings(as.numeric(x))
+    if (length(num) != 1L || !is.finite(num)) {
+      return("Value must be a finite number.")
+    }
+    clamped <- clamp_value(
+      num,
+      min = if (!is.null(min_spec)) min_spec$value else -Inf,
+      max = if (!is.null(max_spec)) max_spec$value else Inf,
+      min_inclusive = if (!is.null(min_spec)) min_spec$inclusive else TRUE,
+      max_inclusive = if (!is.null(max_spec)) max_spec$inclusive else TRUE,
+      eps = eps
+    )
+    if (!isTRUE(all.equal(clamped, num, tolerance = 0))) {
+      msg <- message %||% sprintf("Adjusted %s to allowed bound %s.", format(num, trim = TRUE), format(clamped, trim = TRUE))
+      return(bw_adjusted(clamped, message = msg))
+    }
+    TRUE
+  }
+}
+
+#' Create a Strict Range Validator Function (Supports Open/Closed Bounds)
+#'
+#' Factory helper returning a strict \code{validate_fun} closure that accepts
+#' values inside the interval (inclusive or exclusive) and rejects everything else
+#' with a descriptive message.
+#'
+#' @inheritParams clamp_value
+#' @param allow_na Logical; whether \code{NA} / empty numeric entries are permitted (default \code{FALSE}).
+#' @param message Optional custom error message when rejected.
+#'
+#' @return A \code{function(x)} suitable for \code{validate_fun}.
+#' @export
+#'
+#' @examples
+#' strictly_pos <- bw_range(">0", 80)
+#' strictly_pos(0)   # error message string
+#' strictly_pos(10)  # TRUE
+bw_range <- function(min = -Inf,
+                     max = Inf,
+                     min_inclusive = TRUE,
+                     max_inclusive = TRUE,
+                     allow_na = FALSE,
+                     message = NULL) {
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+
+  function(x) {
+    if (is.null(x) || length(x) == 0 || (length(x) == 1L && is.na(x))) {
+      if (isTRUE(allow_na)) return(TRUE)
+      return(message %||% "Value cannot be empty.")
+    }
+    num <- suppressWarnings(as.numeric(x))
+    if (length(num) != 1L || !is.finite(num)) {
+      return(message %||% "Value must be a finite number.")
+    }
+    chk <- .check_numeric_bounds(num, min_spec = min_spec, max_spec = max_spec, label = "Value")
+    if (!isTRUE(chk$ok)) {
+      return(message %||% chk$message)
+    }
+    TRUE
+  }
+}
+
+#' Construct a Declarative Validation Rule for Bindable Widgets
+#'
+#' Encapsulates built-in type/range/pattern/choice rules, a custom \code{validate_fun},
+#' recovery fallback, commit trigger (\code{updateOn}), and invalid-input UI behavior.
+#'
+#' @param min Optional numeric lower bound or string bound (e.g. \code{">0"}).
+#' @param max Optional numeric upper bound or string bound (e.g. \code{"<80"}).
+#' @param min_inclusive Logical; whether numeric \code{min} is inclusive (default \code{TRUE}).
+#' @param max_inclusive Logical; whether numeric \code{max} is inclusive (default \code{TRUE}).
+#' @param finite Logical; require finite numeric values for numeric/slider widgets (default \code{TRUE}).
+#' @param allow_na Logical; allow \code{NA} / empty numeric values (default \code{FALSE}).
+#' @param allow_empty Logical or \code{NULL}; for text/select inputs, set \code{FALSE} to disallow blank values.
+#' @param pattern Optional regular expression string required for non-empty text values.
+#' @param choices Optional character vector of allowed values (e.g. for static select validation).
+#' @param validate_fun Optional custom R function \code{function(x)} returning \code{TRUE} (accept),
+#'   \code{FALSE} or an error string (reject), \code{\link{bw_adjusted}()} (replace), or—for numeric
+#'   widgets—a finite replacement number.
+#' @param message Optional override error message displayed on failure.
+#' @param fallback Default recovery value used when no valid previous value has been cached (e.g. \code{0}).
+#' @param invalid_action Recovery behavior on invalid input: \code{"modal"} (popup + revert to cached
+#'   previous valid or fallback), \code{"notify"} (toast + revert), \code{"revert"} (silent revert), or
+#'   \code{"clamp"} (clamp numeric bounds).
+#' @param notify_on_adjust Logical; if \code{TRUE}, show a notification when \code{validate_fun} adjusts
+#'   a value to a replacement value (default \code{FALSE}).
+#' @param on_invalid Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list
+#'   with \code{id}, \code{label}, \code{raw_value}, \code{reset_value}, \code{message}, and \code{source}.
+#' @param updateOn Commit trigger for supported inputs: \code{"change"} or \code{"blur"} (Enter, Tab, or click-away).
+#' @param label Optional human-readable field label used in modals and diagnostic messages.
+#'
+#' @return An object of class \code{"bw_rule"}.
+#' @export
+bw_rule <- function(min = NULL,
+                    max = NULL,
+                    min_inclusive = TRUE,
+                    max_inclusive = TRUE,
+                    finite = TRUE,
+                    allow_na = FALSE,
+                    allow_empty = NULL,
+                    pattern = NULL,
+                    choices = NULL,
+                    validate_fun = NULL,
+                    message = NULL,
+                    fallback = NULL,
+                    invalid_action = NULL,
+                    notify_on_adjust = FALSE,
+                    on_invalid = NULL,
+                    updateOn = NULL,
+                    label = NULL) {
+  if (!is.null(validate_fun) && !is.function(validate_fun)) {
+    stop("`validate_fun` must be a function or NULL.", call. = FALSE)
+  }
+  if (!is.null(on_invalid) && !is.function(on_invalid)) {
+    stop("`on_invalid` must be a function or NULL.", call. = FALSE)
+  }
+  if (!is.null(invalid_action)) {
+    invalid_action <- match.arg(invalid_action, c("modal", "notify", "revert", "clamp", "ignore"))
+  }
+
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+
+  structure(
+    list(
+      min = if (!is.null(min_spec)) min_spec$value else NULL,
+      max = if (!is.null(max_spec)) max_spec$value else NULL,
+      min_inclusive = if (!is.null(min_spec)) min_spec$inclusive else isTRUE(min_inclusive),
+      max_inclusive = if (!is.null(max_spec)) max_spec$inclusive else isTRUE(max_inclusive),
+      finite = isTRUE(finite),
+      allow_na = isTRUE(allow_na),
+      allow_empty = allow_empty,
+      pattern = pattern,
+      choices = choices,
+      validate_fun = validate_fun,
+      message = message,
+      fallback = fallback,
+      invalid_action = invalid_action,
+      notify_on_adjust = isTRUE(notify_on_adjust),
+      on_invalid = on_invalid,
+      updateOn = updateOn,
+      label = label
+    ),
+    class = "bw_rule"
+  )
+}
+
+#' @noRd
+.coerce_by_type <- function(raw_val, type) {
+  switch(
+    type,
+    "numeric"         = suppressWarnings(as.numeric(raw_val)),
+    "slider"          = suppressWarnings(as.numeric(raw_val)),
+    "checkbox"        = suppressWarnings(as.logical(raw_val)),
+    "text"            = if (is.null(raw_val) || length(raw_val) == 0) "" else as.character(raw_val),
+    "select"          = if (is.null(raw_val) || length(raw_val) == 0) character(0) else as.character(raw_val),
+    "select-multiple" = if (is.null(raw_val) || length(raw_val) == 0) character(0) else as.character(raw_val),
+    "table"           = coerce_bindable_table_payload(raw_val),
+    "bindable_table"  = coerce_bindable_table_payload(raw_val),
+    raw_val
+  )
+}
+
+#' @noRd
+.normalize_custom_validation <- function(res, current_val, type, default_msg = NULL) {
+  if (inherits(res, "bw_adjusted")) {
+    return(list(ok = TRUE, adjusted = TRUE, value = res$value, message = res$message))
+  }
+  if (is.list(res) && !is.null(res$ok)) {
+    return(list(
+      ok = isTRUE(res$ok),
+      adjusted = isTRUE(res$adjusted),
+      value = if (!is.null(res$value)) res$value else current_val,
+      message = res$message %||% if (!isTRUE(res$ok)) default_msg else NULL
+    ))
+  }
+  if (is.logical(res) && length(res) == 1L && !is.na(res)) {
+    if (isTRUE(res)) {
+      return(list(ok = TRUE, adjusted = FALSE, value = current_val, message = NULL))
+    }
+    return(list(ok = FALSE, adjusted = FALSE, value = current_val, message = default_msg %||% "Validation failed."))
+  }
+  if (is.character(res) && length(res) >= 1L) {
+    msg <- paste(res[!is.na(res)], collapse = " ")
+    return(list(ok = FALSE, adjusted = FALSE, value = current_val, message = if (nzchar(msg)) msg else (default_msg %||% "Validation failed.")))
+  }
+  if (type %in% c("numeric", "slider") && is.numeric(res) && length(res) == 1L && is.finite(res)) {
+    new_num <- as.numeric(res)
+    changed <- !(length(current_val) == 1L && is.finite(current_val) && isTRUE(all.equal(new_num, as.numeric(current_val), tolerance = 0)))
+    return(list(ok = TRUE, adjusted = changed, value = new_num, message = NULL))
+  }
+  list(ok = FALSE, adjusted = FALSE, value = current_val, message = default_msg %||% "Validation returned an unsupported result.")
+}
+
+#' Validate a Single Input Value Against a Registered Widget or Rule
+#'
+#' Validates a value using either a registered \code{inputId} or an explicit
+#' \code{\link{bw_rule}} object.
+#'
+#' @param target Either an \code{inputId} character string or a \code{\link{bw_rule}} object.
+#' @param value The candidate value to validate.
+#' @param meta Optional metadata list (\code{label}, \code{default}, etc.).
+#' @param type Optional widget type override (e.g. \code{"numeric"}, \code{"text"}).
+#'
+#' @return A list with fields:
+#'   \itemize{
+#'     \item \code{ok}: Logical indicating whether the input is valid (or adjusted to a valid replacement).
+#'     \item \code{adjusted}: Logical indicating whether a replacement value was produced.
+#'     \item \code{value}: Coerced or adjusted value.
+#'     \item \code{raw_value}: Original input value.
+#'     \item \code{message}: Error or adjustment description, or \code{NULL}.
+#'   }
+#' @export
+#'
+#' @examples
+#' rule <- bw_rule(min = 0, max = 80, label = "Well Temp")
+#' validate_value(rule, 73)$ok    # TRUE
+#' validate_value(rule, 700)$ok   # FALSE
+validate_value <- function(target, value, meta = NULL, type = NULL) {
+  if (is.character(target) && length(target) == 1L) {
+    id <- target
+    rule <- get_registered_rules()[[id]]
+    meta <- meta %||% get_registered_meta()[[id]]
+    type <- type %||% get_registered_types()[[id]] %||% "numeric"
+    if (is.null(rule)) {
+      # Unvalidated or ruleless registered widget passes after type coercion
+      return(list(ok = TRUE, adjusted = FALSE, value = .coerce_by_type(value, type), raw_value = value, message = NULL))
+    }
+  } else if (inherits(target, "bw_rule")) {
+    rule <- target
+    type <- type %||% "numeric"
+  } else {
+    stop("`target` must be a registered inputId string or a bw_rule() object.", call. = FALSE)
+  }
+
+  label <- rule$label %||% meta$label %||% "Input"
+  val <- .coerce_by_type(value, type)
+
+  if (type %in% c("numeric", "slider")) {
+    if (is.logical(value) || (is.character(value) && length(value) == 1L && nzchar(trimws(value)) && is.na(val))) {
+      return(list(
+        ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+        message = rule$message %||% sprintf("%s must be a valid finite number.", label)
+      ))
+    }
+    if (is.null(value) || length(val) != 1L || is.na(val)) {
+      if (isTRUE(rule$allow_na)) {
+        return(list(ok = TRUE, adjusted = FALSE, value = NA_real_, raw_value = value, message = NULL))
+      }
+      return(list(
+        ok = FALSE, adjusted = FALSE, value = NA_real_, raw_value = value,
+        message = rule$message %||% sprintf("%s cannot be empty or NA.", label)
+      ))
+    }
+    if (isTRUE(rule$finite) && !is.finite(val)) {
+      return(list(
+        ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+        message = rule$message %||% sprintf("%s must be a finite number.", label)
+      ))
+    }
+
+    min_spec <- if (!is.null(rule$min)) list(value = rule$min, inclusive = isTRUE(rule$min_inclusive)) else NULL
+    max_spec <- if (!is.null(rule$max)) list(value = rule$max, inclusive = isTRUE(rule$max_inclusive)) else NULL
+    chk <- .check_numeric_bounds(val, min_spec = min_spec, max_spec = max_spec, label = label)
+    if (!isTRUE(chk$ok)) {
+      return(list(
+        ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+        message = rule$message %||% chk$message
+      ))
+    }
+  } else if (identical(type, "text")) {
+    if (is.null(value) || length(val) != 1L || is.na(val)) {
+      if (!isTRUE(rule$allow_na)) {
+        return(list(
+          ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+          message = rule$message %||% sprintf("%s cannot be missing.", label)
+        ))
+      }
+    } else {
+      if (isFALSE(rule$allow_empty) && !nzchar(trimws(val))) {
+        return(list(
+          ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+          message = rule$message %||% sprintf("%s cannot be empty.", label)
+        ))
+      }
+      if (!is.null(rule$pattern) && nzchar(val) && !grepl(rule$pattern, val, perl = TRUE)) {
+        return(list(
+          ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+          message = rule$message %||% sprintf("%s does not match the required pattern.", label)
+        ))
+      }
+    }
+  } else if (type %in% c("select", "select-multiple")) {
+    if (isFALSE(rule$allow_empty) && (length(val) == 0L || all(!nzchar(trimws(val))))) {
+      return(list(
+        ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+        message = rule$message %||% sprintf("%s requires a selection.", label)
+      ))
+    }
+    if (!is.null(rule$choices) && length(val) > 0L) {
+      allowed <- as.character(unlist(rule$choices, use.names = FALSE))
+      bad <- setdiff(val, allowed)
+      if (length(bad) > 0L) {
+        return(list(
+          ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+          message = rule$message %||% sprintf("%s contains invalid selection: %s.", label, paste(bad, collapse = ", "))
+        ))
+      }
+    }
+  } else if (identical(type, "checkbox")) {
+    if (length(val) != 1L || is.na(val)) {
+      return(list(
+        ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+        message = rule$message %||% sprintf("%s must be TRUE or FALSE.", label)
+      ))
+    }
+  }
+
+  if (is.function(rule$validate_fun)) {
+    custom_res <- tryCatch(
+      rule$validate_fun(val),
+      error = function(e) paste("Validation error:", e$message)
+    )
+    norm <- .normalize_custom_validation(custom_res, val, type = type, default_msg = rule$message)
+    if (!isTRUE(norm$ok)) {
+      return(list(
+        ok = FALSE, adjusted = FALSE, value = val, raw_value = value,
+        message = norm$message
+      ))
+    }
+    return(list(
+      ok = TRUE, adjusted = isTRUE(norm$adjusted), value = norm$value, raw_value = value, message = norm$message
+    ))
+  }
+
+  list(ok = TRUE, adjusted = FALSE, value = val, raw_value = value, message = NULL)
+}
+
+#' Batch-Validate a Named List of Settings Against Registered Rules
+#'
+#' Validates multiple fields at once (such as \code{params} prior to running an
+#' instrument protocol) using registered or supplied \code{\link{bw_rule}} specs.
+#'
+#' @param values A named list (or \code{reactivevalues}) of parameter values.
+#' @param ids Optional character vector of input IDs to validate. Defaults to all IDs
+#'   that have validation enabled and registered rules.
+#' @param input_rules Optional named list of \code{\link{bw_rule}} overrides.
+#' @param input_types Optional named list of input types.
+#' @param input_meta Optional named list of widget metadata.
+#'
+#' @return A list with \code{ok} (logical), \code{errors} (named character vector),
+#'   \code{values} (coerced/adjusted values), and \code{results} (per-ID lists).
+#' @export
+validate_settings <- function(values,
+                              ids = NULL,
+                              input_rules = NULL,
+                              input_types = NULL,
+                              input_meta = NULL) {
+  vals_list <- if (inherits(values, "reactivevalues")) rvsToList(values) else as.list(values)
+  rules <- get_registered_rules(input_rules)
+  types <- get_registered_types(input_types)
+  meta <- get_registered_meta(input_meta)
+  validators <- get_registered_validators()
+
+  if (is.null(ids)) {
+    ids <- names(rules)
+    if (length(validators) > 0) {
+      ids <- ids[vapply(ids, function(id) isTRUE(validators[[id]] %||% TRUE), logical(1))]
+    }
+  }
+
+  errors <- character(0)
+  out_values <- list()
+  results <- list()
+
+  for (id in ids) {
+    rule <- rules[[id]]
+    m <- meta[[id]]
+    t <- types[[id]] %||% "numeric"
+    if (is.null(rule)) {
+      out_values[[id]] <- vals_list[[id]]
+      next
+    }
+    res <- validate_value(rule, vals_list[[id]], meta = m, type = t)
+    results[[id]] <- res
+    out_values[[id]] <- res$value
+    if (!isTRUE(res$ok)) {
+      errors[[id]] <- res$message %||% sprintf("Invalid value for %s.", m$label %||% id)
+    }
+  }
+
+  list(
+    ok = length(errors) == 0L,
+    errors = errors,
+    values = out_values,
+    results = results
+  )
+}
+
+#' @noRd
+.bindable_inputs_dep <- function() {
+  www_dir <- system.file("www", package = "BindableWidgets")
+  if (!nzchar(www_dir)) {
+    www_dir <- file.path(getwd(), "inst", "www")
+  }
+  ver <- tryCatch(as.character(utils::packageVersion("BindableWidgets")), error = function(e) "0.2.0")
+  htmltools::htmlDependency(
+    name = "bindable-inputs-validation",
+    version = ver,
+    src = c(file = www_dir),
+    script = "bindable_inputs.js"
+  )
+}
+
+#' @noRd
+.inspect_shiny_widget <- function(tag) {
+  info <- list(id = NULL, type = NULL, label = NULL, min = NULL, max = NULL, value = NULL, choices = NULL)
+
+  walk_tag <- function(node) {
+    if (inherits(node, "shiny.tag")) {
+      name <- tolower(node$name %||% "")
+      attribs <- node$attribs %||% list()
+      cls <- paste(attribs$class %||% "", collapse = " ")
+
+      if (identical(name, "label") && is.null(info$label)) {
+        lbl <- paste(unlist(node$children), collapse = "")
+        if (nzchar(trimws(lbl))) info$label <<- trimws(lbl)
+      }
+
+      if (identical(name, "input") && !is.null(attribs$id) && is.null(info$id)) {
+        in_type <- tolower(attribs$type %||% "text")
+        info$id <<- attribs$id
+        if (grepl("js-range-slider", cls, fixed = TRUE)) {
+          info$type <<- "slider"
+          info$min <<- suppressWarnings(as.numeric(attribs$`data-min`))
+          info$max <<- suppressWarnings(as.numeric(attribs$`data-max`))
+          info$value <<- suppressWarnings(as.numeric(attribs$`data-from`))
+        } else if (identical(in_type, "number")) {
+          info$type <<- "numeric"
+          if (!is.null(attribs$min)) info$min <<- suppressWarnings(as.numeric(attribs$min))
+          if (!is.null(attribs$max)) info$max <<- suppressWarnings(as.numeric(attribs$max))
+          if (!is.null(attribs$value)) info$value <<- suppressWarnings(as.numeric(attribs$value))
+        } else if (identical(in_type, "checkbox")) {
+          info$type <<- "checkbox"
+          info$value <<- !is.null(attribs$checked)
+        } else {
+          info$type <<- "text"
+          info$value <<- attribs$value %||% ""
+        }
+      } else if (identical(name, "textarea") && !is.null(attribs$id) && is.null(info$id)) {
+        info$id <<- attribs$id
+        info$type <<- "text"
+        info$value <<- paste(unlist(node$children), collapse = "")
+      } else if (identical(name, "select") && !is.null(attribs$id) && is.null(info$id)) {
+        info$id <<- attribs$id
+        is_mult <- !is.null(attribs$multiple)
+        info$type <<- if (is_mult) "select-multiple" else "select"
+        opts <- Filter(function(ch) inherits(ch, "shiny.tag") && identical(tolower(ch$name %||% ""), "option"), node$children)
+        if (length(opts) > 0) {
+          opt_vals <- vapply(opts, function(o) as.character(o$attribs$value %||% ""), character(1))
+          sel_idx <- vapply(opts, function(o) !is.null(o$attribs$selected), logical(1))
+          info$choices <<- opt_vals
+          info$value <<- if (any(sel_idx)) opt_vals[sel_idx] else opt_vals[1]
+        }
+      }
+
+      for (ch in node$children) walk_tag(ch)
+    } else if (is.list(node)) {
+      for (ch in node) walk_tag(ch)
+    }
+  }
+
+  walk_tag(tag)
+  info
+}
+
+#' @noRd
+.apply_input_attributes <- function(tag,
+                                    target_id,
+                                    type,
+                                    update_on = "change",
+                                    rule = NULL,
+                                    validate = TRUE,
+                                    fallback = NULL,
+                                    label = NULL,
+                                    invalid_action = "modal",
+                                    tooltip = NULL,
+                                    help = NULL) {
+  has_client_checks <- isTRUE(validate) && !is.null(rule) && (
+    type %in% c("numeric", "slider") ||
+    (identical(type, "text") && (isFALSE(rule$allow_empty) || !is.null(rule$pattern)))
+  )
+
+  mutate_node <- function(node) {
+    if (inherits(node, "shiny.tag")) {
+      name <- tolower(node$name %||% "")
+      attribs <- node$attribs %||% list()
+      is_target <- (name %in% c("input", "textarea", "select")) && identical(attribs$id, target_id)
+
+      if (identical(name, "label") && identical(attribs$`for`, target_id) && !is.null(tooltip) && nzchar(tooltip)) {
+        tip_badge <- htmltools::tags$span(
+          `data-toggle` = "tooltip",
+          title = tooltip,
+          style = "margin-left: 5px; color: #64748b; cursor: help; font-weight: normal;",
+          htmltools::HTML("&#9432;")
+        )
+        node$children <- c(node$children, list(" ", tip_badge))
+      }
+
+      if (is_target) {
+        if (!is.null(tooltip) && nzchar(tooltip)) {
+          node$attribs[["title"]] <- tooltip
+        }
+        if (name %in% c("input", "textarea") && !(tolower(attribs$type %||% "") %in% c("checkbox", "radio"))) {
+          node$attribs[["data-update-on"]] <- update_on
+        }
+        if (has_client_checks) {
+          node$attribs[["data-bw-validate"]] <- "1"
+          node$attribs[["data-bw-type"]] <- type
+          node$attribs[["data-bw-label"]] <- label %||% target_id
+          node$attribs[["data-bw-invalid-action"]] <- invalid_action %||% "modal"
+          node$attribs[["data-bw-allow-na"]] <- if (isTRUE(rule$allow_na)) "1" else "0"
+          if (!is.null(fallback) && !is.na(fallback)) {
+            node$attribs[["data-bw-fallback"]] <- as.character(fallback)
+          }
+          if (!is.null(rule$min) && is.finite(rule$min)) {
+            node$attribs[["data-bw-min"]] <- format(rule$min, trim = TRUE, scientific = FALSE)
+            node$attribs[["data-bw-min-inc"]] <- if (isTRUE(rule$min_inclusive)) "1" else "0"
+          }
+          if (!is.null(rule$max) && is.finite(rule$max)) {
+            node$attribs[["data-bw-max"]] <- format(rule$max, trim = TRUE, scientific = FALSE)
+            node$attribs[["data-bw-max-inc"]] <- if (isTRUE(rule$max_inclusive)) "1" else "0"
+          }
+          if (isFALSE(rule$allow_empty)) {
+            node$attribs[["data-bw-allow-empty"]] <- "0"
+          }
+          if (!is.null(rule$pattern) && nzchar(rule$pattern)) {
+            node$attribs[["data-bw-pattern"]] <- rule$pattern
+          }
+        }
+      }
+      if (length(node$children) > 0) {
+        node$children <- lapply(node$children, mutate_node)
+      }
+      return(node)
+    } else if (is.list(node)) {
+      return(lapply(node, mutate_node))
+    }
+    node
+  }
+
+  out <- mutate_node(tag)
+  if (!is.null(help) && inherits(out, "shiny.tag") && nzchar(paste(as.character(help), collapse = ""))) {
+    help_el <- htmltools::tags$span(
+      class = "help-block bw-help-text",
+      style = "font-size: 0.85em; color: #64748b; margin-top: 3px; margin-bottom: 0; display: block;",
+      help
+    )
+    out$children <- c(out$children, list(help_el))
+  }
+  if (has_client_checks) {
+    out <- htmltools::attachDependencies(out, .bindable_inputs_dep(), append = TRUE)
+  }
+  out
+}
+
+#' @noRd
+.finalize_widget_registration <- function(tag,
+                                          inputId,
+                                          type,
+                                          label = NULL,
+                                          value = NULL,
+                                          min = NULL,
+                                          max = NULL,
+                                          min_inclusive = TRUE,
+                                          max_inclusive = TRUE,
+                                          choices = NULL,
+                                          subgroups = character(0),
+                                          bind = TRUE,
+                                          validate = TRUE,
+                                          validate_fun = NULL,
+                                          updateOn = c("change", "blur"),
+                                          finite = TRUE,
+                                          allow_na = FALSE,
+                                          allow_empty = NULL,
+                                          pattern = NULL,
+                                          fallback = NULL,
+                                          invalid_action = c("modal", "notify", "revert", "clamp"),
+                                          notify_on_adjust = FALSE,
+                                          on_invalid = NULL,
+                                          message = NULL,
+                                          tooltip = NULL,
+                                          help = NULL) {
+  if (is.character(updateOn)) {
+    updateOn <- tolower(updateOn[1])
+    if (updateOn %in% c("tab_enter_blur", "enter_blur", "blur_enter")) {
+      updateOn <- "blur"
+    }
+    updateOn <- match.arg(updateOn, c("change", "blur"))
+  } else {
+    updateOn <- "change"
+  }
+
+  if (!is.null(invalid_action)) {
+    invalid_action <- match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "ignore"))
+  } else {
+    invalid_action <- "modal"
+  }
+
+  min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive)
+  max_spec <- .parse_bound_spec(max, default_inclusive = max_inclusive)
+
+  resolved_fallback <- fallback
+  if (is.null(resolved_fallback)) {
+    resolved_fallback <- value
+  }
+
+  has_constraints <- !is.null(min_spec) || !is.null(max_spec) || is.function(validate_fun) ||
+    isTRUE(!allow_empty) || !is.null(pattern) || isTRUE(validate && type %in% c("numeric", "slider") && (!allow_na || finite))
+
+  rule_obj <- NULL
+  if (isTRUE(validate)) {
+    if (inherits(validate_fun, "bw_rule")) {
+      rule_obj <- validate_fun
+    } else if (has_constraints) {
+      rule_obj <- bw_rule(
+        min = if (!is.null(min_spec)) min_spec$value else NULL,
+        max = if (!is.null(max_spec)) max_spec$value else NULL,
+        min_inclusive = if (!is.null(min_spec)) min_spec$inclusive else isTRUE(min_inclusive),
+        max_inclusive = if (!is.null(max_spec)) max_spec$inclusive else isTRUE(max_inclusive),
+        finite = finite,
+        allow_na = allow_na,
+        allow_empty = allow_empty,
+        pattern = pattern,
+        choices = if (identical(type, "select") || identical(type, "select-multiple")) NULL else choices,
+        validate_fun = validate_fun,
+        message = message,
+        fallback = resolved_fallback,
+        invalid_action = invalid_action,
+        notify_on_adjust = notify_on_adjust,
+        on_invalid = on_invalid,
+        updateOn = updateOn,
+        label = label %||% inputId
+      )
+    }
+  }
+
+  meta <- list(
+    label = label %||% inputId,
+    default = value,
+    min = if (!is.null(min_spec)) min_spec$value else NULL,
+    max = if (!is.null(max_spec)) max_spec$value else NULL,
+    choices = choices,
+    updateOn = updateOn
+  )
+
+  register_input(
+    inputId = inputId,
+    type = type,
+    subgroups = subgroups,
+    bind = bind,
+    validate = isTRUE(validate),
+    meta = meta,
+    rule = rule_obj
+  )
+
+  .apply_input_attributes(
+    tag = tag,
+    target_id = inputId,
+    type = type,
+    update_on = updateOn,
+    rule = rule_obj,
+    validate = isTRUE(validate),
+    fallback = resolved_fallback,
+    label = label %||% inputId,
+    invalid_action = invalid_action,
+    tooltip = tooltip,
+    help = help
+  )
+}
+
+#' Add Validation, Commit Control, and Recovery to Any Shiny Input Widget
+#'
+#' Generic UI wrapper that attaches validation rules, commit triggers
+#' (\code{trigger = "blur"} for Enter / Tab / focus-out), popup recovery,
+#' and custom hooks (\code{validate_fun}, \code{on_invalid}) onto any basic
+#' Shiny widget (such as \code{shiny::numericInput()}, \code{shiny::textInput()},
+#' \code{shiny::selectInput()}, or \code{\link{numericInput2}()}).
+#'
+#' Works both **with** \code{\link{bind_all_settings}()} and **standalone without**
+#' a \code{settings} container by calling \code{\link{bind_validators}(session, input)}
+#' inside your Shiny server function. Declarative constraints (\code{min}, \code{max},
+#' \code{allow_na}, \code{pattern}) are also enforced client-side in browser JS
+#' before invalid values can cross the WebSocket.
+#'
+#' @note Named \code{validate_input()} rather than \code{validate()} so it never
+#'   masks \code{\link[shiny:validate]{shiny::validate()}}.
+#'
+#' @param widget A Shiny UI input tag (e.g., from \code{shiny::numericInput()} or \code{\link{numericInput2}()}).
+#' @param validate_fun Optional validation function \code{function(x)} returning \code{TRUE},
+#'   \code{FALSE} or an error string, \code{\link{bw_adjusted}()}, or (for numeric widgets) a
+#'   replacement number. Also accepts a \code{\link{bw_rule}()} object.
+#' @param trigger Commit trigger: \code{"blur"} (Enter, Tab, or click-away; alias
+#'   \code{"tab_enter_blur"}) or \code{"change"}. Defaults to \code{"blur"}.
+#' @param min Optional numeric or string lower bound (automatically inferred from numeric widgets if \code{NULL}).
+#' @param max Optional numeric or string upper bound (automatically inferred from numeric widgets if \code{NULL}).
+#' @param min_inclusive Logical; whether numeric \code{min} is inclusive (default \code{TRUE}).
+#' @param max_inclusive Logical; whether numeric \code{max} is inclusive (default \code{TRUE}).
+#' @param finite Logical; require finite values for numeric widgets (default \code{TRUE}).
+#' @param allow_na Logical; allow empty/\code{NA} numeric values (default \code{FALSE}).
+#' @param allow_empty Logical or \code{NULL}; disallow blank text/select entries when \code{FALSE}.
+#' @param pattern Optional regex string for text validation.
+#' @param choices Optional character vector restricting allowed select choices.
+#' @param fallback Default fallback value when no valid prior value is cached (defaults to initial widget value).
+#' @param invalid_action Behavior when invalid: \code{"modal"} (default), \code{"notify"},
+#'   \code{"revert"}, or \code{"clamp"}.
+#' @param notify_on_adjust Logical; show a notification when \code{validate_fun} adjusts a value.
+#' @param on_invalid Optional callback \code{function(info)} executed whenever invalid input is caught.
+#' @param message Optional custom error message string.
+#' @param bind Logical or \code{NULL}; whether to bind in \code{bind_all_settings()} (preserves existing binding if \code{NULL}).
+#' @param validate Logical; whether validation is enabled (default \code{TRUE}).
+#' @param label Optional label override for messages and modals.
+#' @param subgroups Optional character vector of subgroup names.
+#'
+#' @return The modified Shiny UI tag ready to place in your UI.
+#' @export
+#'
+#' @examples
+#' if (interactive()) {
+#'   library(shiny)
+#'   ui <- fluidPage(
+#'     validate_input(
+#'       numericInput("temp", "Block Temp (C)", value = 70, min = 0, max = 80, step = 0.5),
+#'       trigger = "blur",
+#'       fallback = 0,
+#'       invalid_action = "modal",
+#'       on_invalid = function(info) {
+#'         message("Rejected ", info$raw_value, "; reverted to ", info$reset_value)
+#'       }
+#'     ),
+#'     verbatimTextOutput("active_temp")
+#'   )
+#'   server <- function(input, output, session) {
+#'     safe <- bind_validators(session, input)
+#'     output$active_temp <- renderPrint(safe$temp)
+#'   }
+#'   shinyApp(ui, server)
+#' }
+validate_input <- function(widget,
+                           validate_fun = NULL,
+                           trigger = c("blur", "change", "tab_enter_blur"),
+                           min = NULL,
+                           max = NULL,
+                           min_inclusive = TRUE,
+                           max_inclusive = TRUE,
+                           finite = TRUE,
+                           allow_na = FALSE,
+                           allow_empty = NULL,
+                           pattern = NULL,
+                           choices = NULL,
+                           fallback = NULL,
+                           invalid_action = c("modal", "notify", "revert", "clamp"),
+                           notify_on_adjust = FALSE,
+                           on_invalid = NULL,
+                           message = NULL,
+                           bind = NULL,
+                           validate = TRUE,
+                           label = NULL,
+                           subgroups = NULL) {
+  extracted <- .inspect_shiny_widget(widget)
+  if (is.null(extracted$id) || !nzchar(extracted$id)) {
+    stop("validate_input(): Could not locate an input element with an `id` inside `widget`.", call. = FALSE)
+  }
+
+  id <- extracted$id
+  existing_bind <- get_registered_bindings()[[id]]
+  existing_sg <- get_registered_subgroups()[[id]]
+  resolved_bind <- if (!is.null(bind)) isTRUE(bind) else (existing_bind %||% FALSE)
+  resolved_sg <- if (!is.null(subgroups)) subgroups else (existing_sg %||% character(0))
+
+  trigger <- tolower(trigger[1])
+  if (trigger %in% c("tab_enter_blur", "enter_blur", "blur_enter")) trigger <- "blur"
+  trigger <- match.arg(trigger, c("blur", "change"))
+  invalid_action <- match.arg(invalid_action[1], c("modal", "notify", "revert", "clamp", "ignore"))
+
+  .finalize_widget_registration(
+    tag = widget,
+    inputId = id,
+    type = extracted$type %||% "text",
+    label = label %||% extracted$label %||% id,
+    value = extracted$value,
+    min = if (!is.null(min)) min else extracted$min,
+    max = if (!is.null(max)) max else extracted$max,
+    min_inclusive = min_inclusive,
+    max_inclusive = max_inclusive,
+    choices = if (!is.null(choices)) choices else extracted$choices,
+    subgroups = resolved_sg,
+    bind = resolved_bind,
+    validate = validate,
+    validate_fun = validate_fun,
+    updateOn = trigger,
+    finite = finite,
+    allow_na = allow_na,
+    allow_empty = allow_empty,
+    pattern = pattern,
+    fallback = fallback,
+    invalid_action = invalid_action,
+    notify_on_adjust = notify_on_adjust,
+    on_invalid = on_invalid,
+    message = message
+  )
+}
+
+#' Update a Shiny Widget on the Client by Registered Type
+#' @noRd
+.update_widget_value <- function(session, id, type, value) {
+  if (is.null(session)) return(invisible(FALSE))
+  tryCatch({
+    switch(
+      type,
+      "numeric"         = shiny::updateNumericInput(session, id, value = as.numeric(value)),
+      "slider"          = shiny::updateSliderInput(session, id, value = as.numeric(value)),
+      "text"            = shiny::updateTextInput(session, id, value = as.character(value)),
+      "select"          = shiny::updateSelectInput(session, id, selected = value),
+      "select-multiple" = shiny::updateSelectInput(session, id, selected = value),
+      "checkbox"        = shiny::updateCheckboxInput(session, id, value = as.logical(value)),
+      "table"           = updateBindableTableInput(session, id, value = coerce_bindable_table_payload(value)),
+      "bindable_table"  = updateBindableTableInput(session, id, value = coerce_bindable_table_payload(value))
+    )
+    invisible(TRUE)
+  }, error = function(e) {
+    warning("Failed to update widget '", id, "': ", e$message)
+    invisible(FALSE)
+  })
+}
+
+#' Display Validation Modal or Notification on Invalid/Adjusted Input
+#' @noRd
+.show_validation_feedback <- function(session, action, info) {
+  if (is.null(session) || identical(action, "revert") || identical(action, "ignore")) {
+    return(invisible(NULL))
+  }
+  fmt_val <- function(v) {
+    if (is.null(v) || length(v) == 0) return("<empty>")
+    if (length(v) == 1L && is.na(v)) return("NA")
+    paste(as.character(v), collapse = ", ")
+  }
+
+  tryCatch({
+    if (identical(action, "modal")) {
+      shiny::showModal(
+        shiny::modalDialog(
+          title = shiny::tagList(shiny::icon("exclamation-triangle"), " Invalid Input: ", info$label),
+          shiny::p(shiny::strong(info$message %||% "The entered value is invalid.")),
+          shiny::tags$ul(
+            shiny::tags$li(shiny::strong("Entered value: "), shiny::code(fmt_val(info$raw_value))),
+            shiny::tags$li(shiny::strong("Restored to: "), shiny::code(fmt_val(info$reset_value)))
+          ),
+          easyClose = TRUE,
+          footer = shiny::modalButton("OK")
+        ),
+        session = session
+      )
+    } else if (identical(action, "notify")) {
+      shiny::showNotification(
+        sprintf("%s (%s). Restored to %s.", info$message %||% "Invalid input", fmt_val(info$raw_value), fmt_val(info$reset_value)),
+        type = "error",
+        duration = 6,
+        session = session
+      )
+    }
+  }, error = function(e) NULL)
+  invisible(NULL)
+}
+
+#' Invoke Per-Rule and Global Invalid Input Callbacks Safely
+#' @noRd
+.invoke_invalid_hooks <- function(rule, global_hook, info) {
+  if (!is.null(rule) && is.function(rule$on_invalid)) {
+    tryCatch(rule$on_invalid(info), error = function(e) warning("Rule `on_invalid` callback failed: ", e$message))
+  }
+  if (is.function(global_hook)) {
+    tryCatch(global_hook(info), error = function(e) warning("Global `on_invalid` callback failed: ", e$message))
+  }
+  invisible(NULL)
+}
+
+#' Retrieve or Initialize Shared Per-Session Validation Cache
+#' @noRd
+.get_session_validation_state <- function(session) {
+  if (!is.null(session) && !is.null(session$userData)) {
+    st <- session$userData$.bw_validation_state
+    if (!is.null(st)) return(st)
+  }
+  st <- new.env(parent = emptyenv())
+  st$last_valid <- new.env(parent = emptyenv())
+  st$validated <- shiny::reactiveValues()
+  st$wired_ids <- character(0)
+  st$client_wired <- FALSE
+  if (!is.null(session) && !is.null(session$userData)) {
+    session$userData$.bw_validation_state <- st
+  }
+  st
+}
+
+#' Resolve Fallback Recovery Value for an Input ID
+#' @noRd
+.resolve_reset_value <- function(id, last_valid_env, rule, meta, type) {
+  if (exists(id, envir = last_valid_env, inherits = FALSE)) {
+    return(get(id, envir = last_valid_env, inherits = FALSE))
+  }
+  if (!is.null(rule) && !is.null(rule$fallback)) {
+    return(.coerce_by_type(rule$fallback, type))
+  }
+  if (!is.null(meta) && !is.null(meta$default)) {
+    return(.coerce_by_type(meta$default, type))
+  }
+  if (type %in% c("numeric", "slider")) return(0)
+  if (identical(type, "text")) return("")
+  if (identical(type, "checkbox")) return(FALSE)
+  NULL
+}
+
+#' Activate Server-Side Validation for Registered Bindable Widgets
+#'
+#' Wires per-session validation observers for all widgets registered with
+#' \code{validate = TRUE} (regardless of whether \code{bind} is \code{TRUE} or
+#' \code{FALSE}). Useful both standalone (apps without a \code{settings} container)
+#' and internally inside \code{\link{bind_all_settings}()}.
+#'
+#' Maintains a cached \code{last_valid} history per input in \code{session$userData}.
+#' Whenever an input fails validation (either caught by browser JS on Enter/Tab/blur
+#' or rejected server-side by a custom \code{validate_fun}), the cached valid value
+#' (or \code{fallback}) is restored cleanly to the widget, feedback is shown
+#' (\code{"modal"} / \code{"notify"}), and \code{on_invalid} hooks are invoked.
+#'
+#' @param session The Shiny \code{session} object.
+#' @param input The Shiny \code{input} object.
+#' @param input_types Optional named list of widget types.
+#' @param input_rules Optional named list of \code{\link{bw_rule}} overrides.
+#' @param input_validators Optional named list of logical flags overriding \code{\link{get_registered_validators}()}.
+#' @param default_invalid_action Default UI action on invalid input: \code{"modal"} (default),
+#'   \code{"notify"}, \code{"revert"}, or \code{"clamp"}.
+#' @param on_invalid Optional global callback \code{function(info)} run alongside any per-widget hook.
+#' @param settings Optional \code{reactivevalues} container synced only for \code{bind = TRUE} inputs.
+#' @param input_bindings Optional named list of \code{bind} logical flags.
+#' @param input_subgroups Optional named list of subgroup memberships.
+#'
+#' @return A Shiny \code{reactivevalues} object holding only validated values for each active input.
+#' @export
+#'
+#' @examples
+#' if (interactive()) {
+#'   library(shiny)
+#'   ui <- fluidPage(
+#'     numericInput2(
+#'       "Temp1", "Well Temp (C)", value = 73, min = 0, max = 80, step = 0.1,
+#'       updateOn = "blur", fallback = 0, invalid_action = "modal"
+#'     ),
+#'     verbatimTextOutput("safe_val")
+#'   )
+#'   server <- function(input, output, session) {
+#'     safe <- bind_validators(session, input)
+#'     output$safe_val <- renderPrint(safe$Temp1)
+#'   }
+#'   shinyApp(ui, server)
+#' }
+bind_validators <- function(session,
+                            input,
+                            input_types = NULL,
+                            input_rules = NULL,
+                            input_validators = NULL,
+                            default_invalid_action = c("modal", "notify", "revert", "clamp"),
+                            on_invalid = NULL,
+                            settings = NULL,
+                            input_bindings = NULL,
+                            input_subgroups = NULL) {
+  default_invalid_action <- match.arg(default_invalid_action)
+
+  types <- get_registered_types(input_types)
+  rules <- get_registered_rules(input_rules)
+  meta_all <- get_registered_meta()
+  validators <- get_registered_validators(input_validators)
+  bindings <- get_registered_bindings(input_bindings)
+  subgroups <- get_registered_subgroups(input_subgroups)
+
+  state <- .get_session_validation_state(session)
+  if (!is.null(settings)) {
+    state$settings <- settings
+  }
+  last_valid <- state$last_valid
+  validated <- state$validated
+
+  sync_targets <- function(id, val, bind_flag, sg) {
+    validated[[id]] <- val
+    target_settings <- state$settings
+    if (!is.null(target_settings) && isTRUE(bind_flag)) {
+      target_settings[[id]] <- val
+      for (group_name in sg) {
+        if (is.null(target_settings[[group_name]])) {
+          target_settings[[group_name]] <- list()
+        }
+        target_settings[[group_name]][[id]] <- val
+      }
+    }
+  }
+
+  # Handle invalid edits blocked client-side before WebSocket send
+  if (!isTRUE(state$client_wired)) {
+    state$client_wired <- TRUE
+    shiny::observeEvent(input[["__bw_client_invalid"]], {
+      payload <- input[["__bw_client_invalid"]]
+      if (is.null(payload) || is.null(payload$id)) return()
+
+      cid <- as.character(payload$id)
+      crule <- get_registered_rules(input_rules)[[cid]]
+      cmeta <- get_registered_meta()[[cid]]
+      ctype <- get_registered_types(input_types)[[cid]] %||% "numeric"
+
+      reset_val <- if (!is.null(payload$reset_value) && nzchar(as.character(payload$reset_value))) {
+        .coerce_by_type(payload$reset_value, ctype)
+      } else {
+        .resolve_reset_value(cid, last_valid, crule, cmeta, ctype)
+      }
+
+      info <- list(
+        id = cid,
+        label = payload$label %||% (if (!is.null(crule)) crule$label else NULL) %||% (if (!is.null(cmeta)) cmeta$label else cid),
+        raw_value = payload$raw_value,
+        reset_value = reset_val,
+        message = payload$reason %||% "Invalid input value.",
+        source = "client"
+      )
+      action <- payload$action %||% (if (!is.null(crule)) crule$invalid_action else NULL) %||% default_invalid_action
+      .show_validation_feedback(session, action, info)
+      .invoke_invalid_hooks(crule, on_invalid, info)
+    }, ignoreInit = TRUE)
+  }
+
+  for (input_id in names(types)) {
+    if (input_id %in% state$wired_ids) next
+
+    t <- types[[input_id]]
+    if (t %in% c("button", "actionButton")) next
+
+    bind_flag <- isTRUE(bindings[[input_id]] %||% TRUE)
+    val_flag <- isTRUE(validators[[input_id]] %||% TRUE)
+    if (!bind_flag && !val_flag) next
+
+    state$wired_ids <- c(state$wired_ids, input_id)
+
+    local({
+      id <- input_id
+      wtype <- t
+      sg <- subgroups[[id]] %||% character(0)
+      is_bound <- bind_flag
+      is_validated <- val_flag
+
+      # Prime initial cached value & targets
+      shiny::observe({
+        raw_init <- input[[id]]
+        wrule <- get_registered_rules(input_rules)[[id]]
+        wmeta <- get_registered_meta()[[id]]
+
+        if (is.null(validated[[id]]) && !is.null(raw_init)) {
+          coerced_init <- .coerce_by_type(raw_init, wtype)
+          if (is_validated && !is.null(wrule)) {
+            res <- validate_value(wrule, raw_init, meta = wmeta, type = wtype)
+            init_val <- if (isTRUE(res$ok)) res$value else .resolve_reset_value(id, last_valid, wrule, wmeta, wtype)
+          } else {
+            init_val <- coerced_init
+          }
+          assign(id, init_val, envir = last_valid)
+          target_settings <- state$settings
+          if (!is.null(target_settings) && isTRUE(is_bound) && !is.null(target_settings[[id]])) {
+            validated[[id]] <- target_settings[[id]]
+          } else {
+            sync_targets(id, init_val, is_bound, sg)
+          }
+        }
+      })
+
+      # Guarded reactive synchronization
+      shiny::observeEvent(input[[id]], {
+        raw_val <- input[[id]]
+        wrule <- get_registered_rules(input_rules)[[id]]
+        wmeta <- get_registered_meta()[[id]]
+
+        if (!is_validated || is.null(wrule)) {
+          val <- .coerce_by_type(raw_val, wtype)
+          assign(id, val, envir = last_valid)
+          sync_targets(id, val, is_bound, sg)
+          return()
+        }
+
+        res <- validate_value(wrule, raw_val, meta = wmeta, type = wtype)
+        if (isTRUE(res$ok)) {
+          final_val <- res$value
+          assign(id, final_val, envir = last_valid)
+          sync_targets(id, final_val, is_bound, sg)
+
+          if (isTRUE(res$adjusted)) {
+            .update_widget_value(session, id, wtype, final_val)
+            if (isTRUE(wrule$notify_on_adjust)) {
+              .show_validation_feedback(session, "notify", list(
+                id = id,
+                label = wrule$label %||% wmeta$label %||% id,
+                raw_value = raw_val,
+                reset_value = final_val,
+                message = res$message %||% sprintf("%s adjusted.", wrule$label %||% id),
+                source = "server_adjust"
+              ))
+            }
+          }
+          return()
+        }
+
+        # Invalid input on server: protect settings, restore cached value + DOM
+        action <- wrule$invalid_action %||% default_invalid_action
+        if (identical(action, "clamp") && wtype %in% c("numeric", "slider") &&
+            is.numeric(res$value) && length(res$value) == 1L && is.finite(res$value) &&
+            (!is.null(wrule$min) || !is.null(wrule$max))) {
+          clamped <- clamp_value(
+            res$value,
+            min = wrule$min %||% -Inf,
+            max = wrule$max %||% Inf,
+            min_inclusive = isTRUE(wrule$min_inclusive),
+            max_inclusive = isTRUE(wrule$max_inclusive)
+          )
+          assign(id, clamped, envir = last_valid)
+          sync_targets(id, clamped, is_bound, sg)
+          .update_widget_value(session, id, wtype, clamped)
+          return()
+        }
+
+        reset_val <- .resolve_reset_value(id, last_valid, wrule, wmeta, wtype)
+        assign(id, reset_val, envir = last_valid)
+        sync_targets(id, reset_val, is_bound, sg)
+        .update_widget_value(session, id, wtype, reset_val)
+
+        info <- list(
+          id = id,
+          label = wrule$label %||% wmeta$label %||% id,
+          raw_value = raw_val,
+          reset_value = reset_val,
+          message = res$message %||% "Invalid input value.",
+          source = "server"
+        )
+        .show_validation_feedback(session, action, info)
+        .invoke_invalid_hooks(wrule, on_invalid, info)
+      }, ignoreNULL = FALSE, ignoreInit = TRUE)
+    })
+  }
+
+  validated
+}

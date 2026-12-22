@@ -4,7 +4,18 @@
 \alias{load_settings}
 \title{Load Application Settings from Disk}
 \usage{
-load_settings(session, settings, file_path, input_types = NULL)
+load_settings(
+  session,
+  settings,
+  file_path,
+  input_types = NULL,
+  input_rules = NULL,
+  input_bindings = NULL,
+  validate = TRUE,
+  invalid_action = c("modal", "notify", "revert", "warn_only"),
+  fallback_values = NULL,
+  on_invalid = NULL
+)
 }
 \arguments{
 \item{session}{The Shiny session object.}
@@ -14,9 +25,25 @@ load_settings(session, settings, file_path, input_types = NULL)
 \item{file_path}{Path to the RDS or JSON settings file.}
 
 \item{input_types}{Optional named list of input types. Defaults to \code{\link{get_registered_types}()}.}
+
+\item{input_rules}{Optional named list of \code{\link{bw_rule}} overrides.}
+
+\item{input_bindings}{Optional named list of logical \code{bind} flags.}
+
+\item{validate}{Logical; if \code{TRUE} (default), validate loaded entries against
+registered rules before modifying \code{settings} or client widgets.}
+
+\item{invalid_action}{Feedback mode if a file contains invalid settings:
+\code{"modal"} (default), \code{"notify"}, \code{"revert"}, or \code{"warn_only"}.}
+
+\item{fallback_values}{Optional named list of fallback values used if an invalid setting
+is encountered when no prior valid setting exists.}
+
+\item{on_invalid}{Optional callback \code{function(info)} invoked for each invalid setting loaded.}
 }
 \value{
-A character vector of any registered setting IDs that were missing from the file.
+A character vector of any bound (\code{bind = TRUE}) setting IDs that were missing from
+  the file, with an optional \code{"invalid_settings"} attribute naming any rejected entries.
 }
 \description{
 Reads a saved configuration file (RDS or JSON), updates the corresponding
