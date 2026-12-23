@@ -15,9 +15,12 @@
 #'     \item \code{min}, \code{max}: Numeric or open string constraints (e.g. \code{">0"}, \code{"<100"}) for numeric columns.
 #'     \item \code{min_inclusive}, \code{max_inclusive}: Logical endpoint inclusivity overrides.
 #'     \item \code{allow_na}, \code{allow_empty}, \code{pattern}: Optional empty/regex validation constraints.
-#'     \item \code{eps}, \code{step}, \code{validate_fun}, \code{invalid_action}: Optional per-column clamping/step settings (\code{validate_fun = "clamp"} or \code{invalid_action = "clamp"} clamps numeric cells to column bounds; table-level \code{validate_fun(df)} receives the coerced \code{data.table}).
+#'     \item \code{eps}, \code{step}, \code{validate_fun}, \code{invalid_action}, \code{notify_on_correction}, \code{on_invalid}, \code{message}: Optional per-column cell validation/clamping settings. Supplying \code{validate_fun = function(x)} (or a \code{bw_rule()} object as the column entry) validates individual cell edits immediately in R upon cell commit rather than on the whole table.
 #'     \item \code{width}: Optional CSS width for the column (e.g. \code{"100px"}).
 #'   }
+#' @param validate_fun Optional table-level shorthand: \code{NULL} (default) or \code{"clamp"}
+#'   (clamps bounded numeric columns automatically). Custom \code{function(x)} validators are
+#'   cell-scoped and must be attached per column inside \code{columns}.
 #' @param data Initial data as a \code{data.frame} or \code{data.table}.
 #' @param value Alias for \code{data}.
 #' @param allow_grouping Logical; if \code{TRUE} (default), enables multi-row grouping, loop repeats, and group drag handles. If \code{FALSE}, all grouping and repeating functionality is omitted.
@@ -93,6 +96,15 @@ bindableTableInput <- function(inputId,
     }
   }
 
+  if (is.function(validate_fun)) {
+    stop(
+      "bindableTableInput(): custom `validate_fun` closures are cell-scoped and must be attached ",
+      "per column inside `columns = list(col = list(..., validate_fun = fn))`. ",
+      "Top-level `validate_fun` only accepts NULL or \"clamp\".",
+      call. = FALSE
+    )
+  }
+
   # Fallback default columns if omitted
   if (is.null(columns)) {
     columns <- list(
@@ -103,6 +115,53 @@ bindableTableInput <- function(inputId,
       hold = list(name = "Hold (s)", type = numeric(0), min = 0.1, default = 1.0)
     )
   }
+
+  # Normalize column definitions first (allows passing bw_rule() directly as a column spec)
+  norm_columns <- list()
+  for (col_id in names(columns)) {
+    raw_col <- columns[[col_id]]
+    if (inherits(raw_col, "bw_rule")) {
+      rf <- unclass(raw_col)
+      inferred_type <- if (!is.null(rf$min) || !is.null(rf$max)) "numeric" else if (!is.null(rf$choices)) "select" else "character"
+      raw_col <- list(
+        name = rf$label %||% col_id,
+        type = inferred_type,
+        default = rf$fallback,
+        min = rf$min,
+        max = rf$max,
+        min_inclusive = rf$min_inclusive,
+        max_inclusive = rf$max_inclusive,
+        eps = rf$eps,
+        allow_na = rf$allow_na,
+        allow_empty = rf$allow_empty,
+        pattern = rf$pattern,
+        choices = rf$choices,
+        validate_fun = rf$validate_fun,
+        invalid_action = rf$invalid_action,
+        notify_on_correction = rf$notify_on_correction,
+        on_invalid = rf$on_invalid,
+        message = rf$message
+      )
+    } else if (inherits(raw_col$rule, "bw_rule")) {
+      rf <- unclass(raw_col$rule)
+      raw_col$min <- raw_col$min %||% rf$min
+      raw_col$max <- raw_col$max %||% rf$max
+      if (is.null(raw_col$min_inclusive)) raw_col$min_inclusive <- rf$min_inclusive
+      if (is.null(raw_col$max_inclusive)) raw_col$max_inclusive <- rf$max_inclusive
+      raw_col$eps <- raw_col$eps %||% rf$eps
+      if (is.null(raw_col$allow_na)) raw_col$allow_na <- rf$allow_na
+      if (is.null(raw_col$allow_empty)) raw_col$allow_empty <- rf$allow_empty
+      raw_col$pattern <- raw_col$pattern %||% rf$pattern
+      raw_col$choices <- raw_col$choices %||% rf$choices
+      raw_col$validate_fun <- raw_col$validate_fun %||% rf$validate_fun
+      raw_col$invalid_action <- raw_col$invalid_action %||% rf$invalid_action
+      if (is.null(raw_col$notify_on_correction)) raw_col$notify_on_correction <- rf$notify_on_correction
+      raw_col$on_invalid <- raw_col$on_invalid %||% rf$on_invalid
+      raw_col$message <- raw_col$message %||% rf$message
+    }
+    norm_columns[[col_id]] <- raw_col
+  }
+  columns <- norm_columns
 
   norm_data <- normalize_bindable_table_data(actual_data, columns)
 
@@ -127,10 +186,13 @@ bindableTableInput <- function(inputId,
     else if (identical(col_type, "numeric")) 0 else ""
 
     col_eps <- if (identical(col_type, "numeric")) .resolve_eps(col_def$eps %||% eps, col_def$step) else NULL
-    col_mode <- col_def$invalid_action %||% if (
-      identical(tolower(as.character(col_def$validate_fun %||% "")), "clamp") ||
-      inherits(col_def$validate_fun, "bw_clamping_fun")
-    ) "clamp" else NULL
+    col_vfun <- col_def$validate_fun
+    is_col_clamp_str <- is.character(col_vfun) && length(col_vfun) == 1L && identical(tolower(trimws(col_vfun)), "clamp")
+    if (!is.null(col_vfun) && !is.function(col_vfun) && !is_col_clamp_str) {
+      stop("bindableTableInput(): column '", col_id, "' `validate_fun` must be a function, \"clamp\", or NULL.", call. = FALSE)
+    }
+    col_mode <- col_def$invalid_action %||% if (is_col_clamp_str || inherits(col_vfun, "bw_clamping_fun")) "clamp" else NULL
+    has_server_fun <- is.function(col_vfun) && !inherits(col_vfun, "bw_clamping_fun")
 
     col_specs[[col_id]] <- list(
       id = col_id,
@@ -147,10 +209,19 @@ bindableTableInput <- function(inputId,
       allow_empty = if (is.null(col_def$allow_empty)) TRUE else isTRUE(col_def$allow_empty),
       pattern = col_def$pattern,
       invalid_action = col_mode,
+      notify_on_correction = col_def$notify_on_correction,
+      has_server_fun = has_server_fun,
       choices = col_def$choices,
       width = col_def$width
     )
-    reg_cols[[col_id]] <- utils::modifyList(col_specs[[col_id]], list(validate_fun = col_def$validate_fun))
+    reg_cols[[col_id]] <- utils::modifyList(
+      col_specs[[col_id]],
+      list(
+        validate_fun = col_vfun,
+        on_invalid = col_def$on_invalid,
+        message = col_def$message
+      )
+    )
   }
 
   update_arg <- match.arg(tolower(updateOn[1]), c("change", "blur"))

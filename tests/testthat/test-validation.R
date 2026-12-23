@@ -398,3 +398,121 @@ test_that("unconstrained checkboxInput2, selectInput2, and textInput2 register c
 
   clear_registry()
 })
+
+test_that("bindableTableInput supports per-column custom validate_fun(cell), select choices, bw_rule columns, and __bw_table_cell_edit", {
+  clear_registry()
+
+  # Top-level function validate_fun must error cleanly
+  expect_error(
+    bindableTableInput("bad_top", columns = list(a = list(type = "numeric")), validate_fun = function(df) TRUE),
+    "cell-scoped and must be attached per column"
+  )
+
+  cell_hooks <- list()
+  df_init <- data.frame(
+    name = c("Home", "Mix"),
+    speed = c(20, 40),
+    mode = c("Fast", "Slow"),
+    stringsAsFactors = FALSE
+  )
+
+  tbl <- bindableTableInput(
+    "cell_tbl",
+    data = df_init,
+    columns = list(
+      name = list(
+        type = "character",
+        validate_fun = function(x) {
+          s <- trimws(x)
+          if (!nzchar(s)) return("Name cannot be blank.")
+          if (!identical(s, x)) return(bw_adjusted(s, "Trimmed spaces."))
+          TRUE
+        }
+      ),
+      speed = bw_rule(
+        min = 0, max = 100,
+        validate_fun = function(x) {
+          if ((x %% 10) != 0) return("Speed must be a multiple of 10.")
+          TRUE
+        },
+        on_invalid = function(info) cell_hooks <<- c(cell_hooks, list(info)),
+        label = "Speed (%)"
+      ),
+      mode = list(type = "select", choices = c("Fast", "Slow"))
+    ),
+    invalid_action = "revert",
+    notify_on_correction = TRUE
+  )
+
+  html_str <- as.character(tbl)
+  expect_true(grepl('"has_server_fun":true', html_str, fixed = TRUE))
+
+  # Valid table passes
+  expect_true(validate_value("cell_tbl", df_init)$ok)
+
+  # Per-column bw_adjusted() rewrites single cell cleanly
+  df_trim <- df_init
+  df_trim$name[1] <- "  Home  "
+  res_trim <- validate_value("cell_tbl", df_trim)
+  expect_true(res_trim$ok)
+  expect_true(res_trim$adjusted)
+  expect_equal(res_trim$value$name[1], "Home")
+
+  # Per-column custom rejection includes Row & Column context
+  df_odd_speed <- df_init
+  df_odd_speed$speed[2] <- 35
+  res_odd <- validate_value("cell_tbl", df_odd_speed)
+  expect_false(res_odd$ok)
+  expect_true(grepl("Row 2 'Speed (%)'", res_odd$message, fixed = TRUE))
+  expect_true(grepl("multiple of 10", res_odd$message, fixed = TRUE))
+
+  # Select column rejects invalid choice
+  df_bad_mode <- df_init
+  df_bad_mode$mode[1] <- "Turbo"
+  res_mode <- validate_value("cell_tbl", df_bad_mode)
+  expect_false(res_mode$ok)
+  expect_true(grepl("must be one of: Fast, Slow", res_mode$message, fixed = TRUE))
+
+  # __bw_table_cell_edit single-cell server handler validates and invokes column on_invalid
+  tbl_srv <- function(input, output, session) {
+    settings <- shiny::reactiveValues()
+    safe <- bind_validators(session, input, settings = settings, default_invalid_action = "revert")
+    session$userData$safe <- safe
+  }
+  shiny::testServer(tbl_srv, {
+    # Invalid cell edit (multiple of 10 violated) fires col on_invalid with exact col/row metadata
+    session$setInputs(`__bw_table_cell_edit` = list(
+      id = "cell_tbl",
+      step_id = 2L,
+      row_index = 2L,
+      col = "speed",
+      raw_value = 35,
+      value = 35,
+      last_valid_value = 40,
+      action = "revert",
+      nonce = "n1"
+    ))
+    session$flushReact()
+    expect_equal(length(cell_hooks), 1L)
+    expect_equal(cell_hooks[[1]]$col, "speed")
+    expect_equal(cell_hooks[[1]]$row_index, 2L)
+    expect_equal(cell_hooks[[1]]$reset_value, 40)
+
+    # Valid + adjusted single-cell edit runs cleanly without firing on_invalid
+    session$setInputs(`__bw_table_cell_edit` = list(
+      id = "cell_tbl",
+      step_id = 1L,
+      row_index = 1L,
+      col = "name",
+      raw_value = "  Ready  ",
+      value = "  Ready  ",
+      last_valid_value = "Home",
+      action = "revert",
+      nonce = "n2"
+    ))
+    session$flushReact()
+    expect_equal(length(cell_hooks), 1L)
+  })
+
+  clear_registry()
+})

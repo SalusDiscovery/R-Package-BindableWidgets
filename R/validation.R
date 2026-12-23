@@ -477,6 +477,132 @@ bw_rule <- function(min = NULL,
   list(ok = FALSE, adjusted = FALSE, value = current_val, message = default_msg %||% "Validation returned an unsupported result.")
 }
 
+#' Validate and Optionally Clamp/Clean a Single Cell of a bindableTableInput Column
+#' @noRd
+.validate_table_cell <- function(col_def,
+                                 cell_val,
+                                 row_idx = NULL,
+                                 col_id = NULL,
+                                 table_action = "modal",
+                                 table_eps = NULL) {
+  col_label <- col_def$name %||% col_id %||% "Column"
+  cell_prefix <- if (!is.null(row_idx)) sprintf("Row %d '%s'", as.integer(row_idx), col_label) else sprintf("'%s'", col_label)
+  col_type <- if (is.logical(col_def$type) || identical(col_def$type, "logical")) "logical"
+  else if (is.numeric(col_def$type) || identical(col_def$type, "numeric")) "numeric"
+  else if (identical(col_def$type, "select")) "select"
+  else "character"
+
+  col_action <- col_def$invalid_action %||% table_action %||% "modal"
+  col_clamping <- identical(col_action, "clamp") ||
+    (is.character(col_def$validate_fun) && length(col_def$validate_fun) == 1L &&
+       identical(tolower(trimws(col_def$validate_fun)), "clamp")) ||
+    inherits(col_def$validate_fun, "bw_clamping_fun")
+
+  decl_adj <- FALSE
+  decl_msg <- NULL
+  coerced <- cell_val
+
+  if (identical(col_type, "numeric")) {
+    num_cell <- suppressWarnings(as.numeric(cell_val))
+    if (is.logical(cell_val) || (is.character(cell_val) && length(cell_val) == 1L && nzchar(trimws(cell_val)) && is.na(num_cell))) {
+      return(list(ok = FALSE, adjusted = FALSE, value = cell_val, raw_value = cell_val,
+                  message = col_def$message %||% sprintf("%s must be a finite number.", cell_prefix)))
+    }
+    if (is.null(cell_val) || length(num_cell) != 1L || is.na(num_cell)) {
+      if (!isTRUE(col_def$allow_na)) {
+        return(list(ok = FALSE, adjusted = FALSE, value = NA_real_, raw_value = cell_val,
+                    message = col_def$message %||% sprintf("%s cannot be empty.", cell_prefix)))
+      }
+      coerced <- NA_real_
+    } else if (!is.finite(num_cell)) {
+      return(list(ok = FALSE, adjusted = FALSE, value = num_cell, raw_value = cell_val,
+                  message = col_def$message %||% sprintf("%s must be finite.", cell_prefix)))
+    } else {
+      cmin <- .parse_bound_spec(col_def$min, default_inclusive = col_def$min_inclusive %||% TRUE, side = "min")
+      cmax <- .parse_bound_spec(col_def$max, default_inclusive = col_def$max_inclusive %||% TRUE, side = "max")
+      chk_cell <- .check_numeric_bounds(num_cell, min_spec = cmin, max_spec = cmax, label = cell_prefix)
+      if (!isTRUE(chk_cell$ok)) {
+        if (col_clamping) {
+          ceps <- .resolve_eps(col_def$eps %||% table_eps, col_def$step)
+          clamped <- clamp_value(
+            num_cell,
+            min = if (!is.null(cmin)) cmin$value else -Inf,
+            max = if (!is.null(cmax)) cmax$value else Inf,
+            min_inclusive = if (!is.null(cmin)) cmin$inclusive else TRUE,
+            max_inclusive = if (!is.null(cmax)) cmax$inclusive else TRUE,
+            eps = ceps
+          )
+          coerced <- clamped
+          decl_adj <- !isTRUE(all.equal(clamped, num_cell, tolerance = 0))
+          decl_msg <- col_def$message %||% sprintf("%s adjusted from %s to %s.", cell_prefix, format(num_cell, trim = TRUE), format(clamped, trim = TRUE))
+        } else {
+          return(list(ok = FALSE, adjusted = FALSE, value = num_cell, raw_value = cell_val,
+                      message = col_def$message %||% chk_cell$message))
+        }
+      } else {
+        coerced <- num_cell
+      }
+    }
+  } else if (identical(col_type, "select")) {
+    s_cell <- if (is.null(cell_val) || length(cell_val) == 0 || is.na(cell_val)) "" else as.character(cell_val[1])
+    if (isFALSE(col_def$allow_empty) && !nzchar(trimws(s_cell))) {
+      return(list(ok = FALSE, adjusted = FALSE, value = s_cell, raw_value = cell_val,
+                  message = col_def$message %||% sprintf("%s requires a selection.", cell_prefix)))
+    }
+    if (!is.null(col_def$choices) && nzchar(s_cell)) {
+      allowed <- as.character(unlist(col_def$choices, use.names = FALSE))
+      if (!(s_cell %in% allowed)) {
+        return(list(ok = FALSE, adjusted = FALSE, value = s_cell, raw_value = cell_val,
+                    message = col_def$message %||% sprintf("%s must be one of: %s.", cell_prefix, paste(allowed, collapse = ", "))))
+      }
+    }
+    coerced <- s_cell
+  } else if (identical(col_type, "logical")) {
+    if (is.character(cell_val) && length(cell_val) == 1L) {
+      coerced <- tolower(trimws(cell_val)) %in% c("true", "1", "yes")
+    } else {
+      coerced <- isTRUE(cell_val)
+    }
+  } else {
+    s_cell <- if (is.null(cell_val) || length(cell_val) == 0 || is.na(cell_val)) "" else as.character(cell_val[1])
+    if (isFALSE(col_def$allow_empty) && !nzchar(trimws(s_cell))) {
+      return(list(ok = FALSE, adjusted = FALSE, value = s_cell, raw_value = cell_val,
+                  message = col_def$message %||% sprintf("%s cannot be empty.", cell_prefix)))
+    }
+    if (!is.null(col_def$pattern) && nzchar(s_cell) && !grepl(col_def$pattern, s_cell, perl = TRUE)) {
+      return(list(ok = FALSE, adjusted = FALSE, value = s_cell, raw_value = cell_val,
+                  message = col_def$message %||% sprintf("%s does not match required pattern.", cell_prefix)))
+    }
+    coerced <- s_cell
+  }
+
+  # Execute custom per-column validate_fun(cell_value) when supplied (and not already clamped by bw_clamping_fun)
+  if (is.function(col_def$validate_fun) && !inherits(col_def$validate_fun, "bw_clamping_fun")) {
+    mapped_type <- switch(col_type, "numeric" = "numeric", "logical" = "checkbox", "select" = "select", "text")
+    custom_res <- tryCatch(
+      col_def$validate_fun(coerced),
+      error = function(e) paste("Validation error:", e$message)
+    )
+    norm <- .normalize_custom_validation(custom_res, coerced, type = mapped_type, default_msg = col_def$message)
+    if (!isTRUE(norm$ok)) {
+      err_msg <- norm$message %||% "Validation failed."
+      if (!startsWith(err_msg, cell_prefix)) {
+        err_msg <- sprintf("%s: %s", cell_prefix, err_msg)
+      }
+      return(list(ok = FALSE, adjusted = FALSE, value = coerced, raw_value = cell_val, message = err_msg))
+    }
+    return(list(
+      ok = TRUE,
+      adjusted = isTRUE(norm$adjusted) || decl_adj,
+      value = norm$value,
+      raw_value = cell_val,
+      message = norm$message %||% decl_msg
+    ))
+  }
+
+  list(ok = TRUE, adjusted = decl_adj, value = coerced, raw_value = cell_val, message = decl_msg)
+}
+
 #' Validate a Single Input Value Against a Registered Widget or Rule
 #'
 #' Validates a value using either a registered \code{inputId} or an explicit
@@ -617,70 +743,38 @@ validate_value <- function(target, value, meta = NULL, type = NULL) {
     dt <- val
     if (!is.null(rule$columns) && nrow(dt) > 0) {
       dt_adj <- FALSE
+      last_adj_msg <- NULL
       for (col_id in names(rule$columns)) {
         if (!(col_id %in% names(dt))) next
         col_def <- rule$columns[[col_id]]
-        col_label <- col_def$name %||% col_id
-        col_type <- col_def$type %||% "text"
-        col_clamping <- identical(col_def$invalid_action %||% rule$invalid_action, "clamp") ||
-          identical(tolower(as.character(col_def$validate_fun %||% "")), "clamp") ||
-          inherits(col_def$validate_fun, "bw_clamping_fun")
-
         for (r_idx in seq_len(nrow(dt))) {
-          cell <- dt[[col_id]][[r_idx]]
-          if (identical(col_type, "numeric")) {
-            num_cell <- suppressWarnings(as.numeric(cell))
-            if (is.logical(cell) || (is.character(cell) && nzchar(trimws(cell)) && is.na(num_cell))) {
-              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
-                          message = sprintf("Row %d '%s' must be a finite number.", r_idx, col_label)))
-            }
-            if (is.null(cell) || length(num_cell) != 1L || is.na(num_cell)) {
-              if (!isTRUE(col_def$allow_na)) {
-                return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
-                            message = sprintf("Row %d '%s' cannot be empty.", r_idx, col_label)))
-              }
-              next
-            }
-            if (!is.finite(num_cell)) {
-              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
-                          message = sprintf("Row %d '%s' must be finite.", r_idx, col_label)))
-            }
-            cmin <- if (!is.null(col_def$min) && is.finite(col_def$min)) list(value = col_def$min, inclusive = isTRUE(col_def$min_inclusive %||% TRUE)) else NULL
-            cmax <- if (!is.null(col_def$max) && is.finite(col_def$max)) list(value = col_def$max, inclusive = isTRUE(col_def$max_inclusive %||% TRUE)) else NULL
-            chk_cell <- .check_numeric_bounds(num_cell, min_spec = cmin, max_spec = cmax, label = sprintf("Row %d '%s'", r_idx, col_label))
-            if (!isTRUE(chk_cell$ok)) {
-              if (col_clamping) {
-                ceps <- .resolve_eps(col_def$eps %||% rule$eps, col_def$step)
-                dt[[col_id]][[r_idx]] <- clamp_value(
-                  num_cell,
-                  min = if (!is.null(cmin)) cmin$value else -Inf,
-                  max = if (!is.null(cmax)) cmax$value else Inf,
-                  min_inclusive = if (!is.null(cmin)) cmin$inclusive else TRUE,
-                  max_inclusive = if (!is.null(cmax)) cmax$inclusive else TRUE,
-                  eps = ceps
-                )
-                dt_adj <- TRUE
-              } else {
-                return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value, message = chk_cell$message))
-              }
-            }
-          } else if (identical(col_type, "character") || identical(col_type, "text")) {
-            s_cell <- if (is.null(cell) || is.na(cell)) "" else as.character(cell)
-            if (isFALSE(col_def$allow_empty) && !nzchar(trimws(s_cell))) {
-              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
-                          message = sprintf("Row %d '%s' cannot be empty.", r_idx, col_label)))
-            }
-            if (!is.null(col_def$pattern) && nzchar(s_cell) && !grepl(col_def$pattern, s_cell, perl = TRUE)) {
-              return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value,
-                          message = sprintf("Row %d '%s' does not match required pattern.", r_idx, col_label)))
-            }
+          cell_res <- .validate_table_cell(
+            col_def = col_def,
+            cell_val = dt[[col_id]][[r_idx]],
+            row_idx = r_idx,
+            col_id = col_id,
+            table_action = rule$invalid_action %||% "modal",
+            table_eps = rule$eps
+          )
+          if (!isTRUE(cell_res$ok)) {
+            return(list(ok = FALSE, adjusted = FALSE, value = dt, raw_value = value, message = cell_res$message))
+          }
+          if (isTRUE(cell_res$adjusted)) {
+            dt[[col_id]][[r_idx]] <- cell_res$value
+            dt_adj <- TRUE
+            if (!is.null(cell_res$message)) last_adj_msg <- cell_res$message
           }
         }
       }
       val <- dt
       if (dt_adj && !is.function(rule$validate_fun)) {
-        return(list(ok = TRUE, adjusted = TRUE, value = dt, raw_value = value,
-                    message = sprintf("%s cell value(s) clamped to allowed bounds.", label)))
+        return(list(
+          ok = TRUE,
+          adjusted = TRUE,
+          value = dt,
+          raw_value = value,
+          message = last_adj_msg %||% sprintf("%s cell value(s) adjusted.", label)
+        ))
       }
     }
   } else if (identical(type, "text")) {
@@ -1556,7 +1650,7 @@ bind_validators <- function(session,
       action <- payload$action %||% (if (!is.null(crule)) crule$invalid_action else NULL) %||% default_invalid_action
       .show_validation_feedback(session, action, info)
       .invoke_invalid_hooks(crule, on_invalid, info)
-    }, ignoreInit = TRUE)
+    }, ignoreInit = FALSE)
 
     shiny::observeEvent(input[["__bw_client_adjusted"]], {
       payload <- input[["__bw_client_adjusted"]]
@@ -1569,7 +1663,100 @@ bind_validators <- function(session,
         message = payload$reason %||% "Adjusted to allowed bounds.",
         is_adjust = TRUE
       ))
-    }, ignoreInit = TRUE)
+    }, ignoreInit = FALSE)
+
+    # Single-cell RPC validation for bindableTableInput columns with custom R validate_fun(cell)
+    shiny::observeEvent(input[["__bw_table_cell_edit"]], {
+      payload <- input[["__bw_table_cell_edit"]]
+      if (is.null(payload) || is.null(payload$id) || is.null(payload$col)) return()
+
+      cid <- as.character(payload$id)
+      col_id <- as.character(payload$col)
+      crule <- get_registered_rules(input_rules)[[cid]]
+      cmeta <- get_registered_meta()[[cid]]
+      tbl_label <- (if (!is.null(crule)) crule$label else NULL) %||% (if (!is.null(cmeta)) cmeta$label else cid)
+      col_def <- if (!is.null(crule) && !is.null(crule$columns)) crule$columns[[col_id]] else NULL
+
+      if (is.null(col_def)) {
+        tryCatch(session$sendCustomMessage("bindableTable_cellResult", list(
+          id = cid,
+          step_id = payload$step_id,
+          row_index = payload$row_index,
+          col = col_id,
+          nonce = payload$nonce,
+          ok = TRUE,
+          adjusted = FALSE,
+          value = payload$value
+        )), error = function(e) NULL)
+        return()
+      }
+
+      col_action <- payload$action %||% col_def$invalid_action %||%
+        (if (!is.null(crule)) crule$invalid_action else NULL) %||% default_invalid_action
+      table_eps <- if (!is.null(crule)) crule$eps else NULL
+      res <- .validate_table_cell(
+        col_def = col_def,
+        cell_val = payload$raw_value,
+        row_idx = payload$row_index,
+        col_id = col_id,
+        table_action = col_action,
+        table_eps = table_eps
+      )
+
+      col_type <- col_def$type %||% "character"
+      coerce_cell <- function(v) {
+        if (is.null(v) || length(v) == 0) return(col_def$default)
+        if (identical(col_type, "numeric")) return(suppressWarnings(as.numeric(v)))
+        if (identical(col_type, "logical")) return(isTRUE(v) || identical(tolower(as.character(v)), "true"))
+        as.character(v)
+      }
+      reset_val <- if (!is.null(payload$last_valid_value)) coerce_cell(payload$last_valid_value) else col_def$default
+
+      tryCatch(session$sendCustomMessage("bindableTable_cellResult", list(
+        id = cid,
+        step_id = payload$step_id,
+        row_index = payload$row_index,
+        col = col_id,
+        nonce = payload$nonce,
+        ok = isTRUE(res$ok),
+        adjusted = isTRUE(res$adjusted),
+        value = res$value,
+        raw_value = payload$raw_value,
+        reset_value = reset_val,
+        message = res$message
+      )), error = function(e) NULL)
+
+      cell_label <- sprintf("%s: %s (Row %s)", tbl_label, col_def$name %||% col_id, as.character(payload$row_index %||% "?"))
+      if (!isTRUE(res$ok)) {
+        info <- list(
+          id = cid,
+          col = col_id,
+          row_index = payload$row_index,
+          label = cell_label,
+          raw_value = payload$raw_value,
+          reset_value = reset_val,
+          message = res$message %||% "Invalid table cell value.",
+          source = "client_cell"
+        )
+        .show_validation_feedback(session, col_action, info)
+        if (is.function(col_def$on_invalid)) {
+          tryCatch(col_def$on_invalid(info), error = function(e) warning("Column `on_invalid` callback failed: ", e$message))
+        }
+        .invoke_invalid_hooks(crule, on_invalid, info)
+      } else if (isTRUE(res$adjusted)) {
+        notify_corr <- if (!is.null(col_def$notify_on_correction)) isTRUE(col_def$notify_on_correction) else isTRUE(crule$notify_on_correction)
+        if (notify_corr) {
+          .show_validation_feedback(session, "notify", list(
+            id = cid,
+            label = cell_label,
+            raw_value = payload$raw_value,
+            reset_value = res$value,
+            message = res$message %||% sprintf("%s adjusted to %s.", cell_label, as.character(res$value)),
+            is_adjust = TRUE
+          ))
+        }
+      }
+    }, ignoreInit = FALSE)
   }
 
   for (input_id in names(types)) {

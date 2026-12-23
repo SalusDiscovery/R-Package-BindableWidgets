@@ -36,6 +36,7 @@
       this.debounceMs = (rawDeb !== null && rawDeb !== '' && Number.isFinite(Number(rawDeb))) ? Math.max(0, Number(rawDeb)) : null;
       this.notifyAdjust = element.getAttribute('data-bw-notify-adjust') === '1';
       this.debounceTimers = new WeakMap();
+      this.pendingCellEdits = new Map();
 
       this.selectedIndices = new Set();
       this.dragStartIndex = null;
@@ -521,10 +522,34 @@
         const colDef = this.schema[col] || {};
         const vRes = this.validateCell(idx, col, colDef, target);
         if (vRes.ok) {
+          if (colDef.has_server_fun && window.Shiny && typeof window.Shiny.setInputValue === 'function') {
+            if (fromInput && this.debounceMs === null) {
+              return;
+            }
+            const stepId = this.rows[idx]._step_id;
+            const cellKey = `${stepId}:${col}`;
+            const nonce = `${Date.now()}_${Math.random()}`;
+            const cachedRow = this.lastValidRows[idx] || {};
+            const prevValid = cachedRow[col] !== undefined ? cachedRow[col] : (colDef.default !== undefined ? colDef.default : '');
+            this.pendingCellEdits.set(cellKey, { nonce: nonce, target: target, col: col });
+            target.classList.add('bw-cell-validating');
+            window.Shiny.setInputValue('__bw_table_cell_edit', {
+              id: this.id,
+              step_id: stepId,
+              row_index: idx + 1,
+              col: col,
+              raw_value: vRes.raw,
+              value: vRes.value,
+              last_valid_value: prevValid,
+              action: colDef.invalid_action || this.invalidAction,
+              nonce: nonce
+            }, { priority: 'event' });
+            return;
+          }
           this.rows[idx][col] = vRes.value;
           if (vRes.adjusted) {
             target.value = vRes.value;
-            this.emitAdjusted(`${this.tableLabel}: ${colDef.name || col} (Row ${idx + 1})`, vRes.raw, vRes.value);
+            this.emitAdjusted(`${this.tableLabel}: ${colDef.name || col} (Row ${idx + 1})`, vRes.raw, vRes.value, colDef);
           }
           this.updateToolbarState();
           this.notifyShiny();
@@ -577,7 +602,7 @@
             this.notifyShiny();
           }
         } else if (target.classList.contains('bindable-input') || target.classList.contains('bindable-repeat-input')) {
-          if (this.updateOn === 'blur' && document.activeElement === target) return;
+          if (this.updateOn === 'blur' && document.activeElement === target && target.tagName !== 'SELECT') return;
           clearCellTimer(target);
           commitCell(target, false);
         }
@@ -1068,6 +1093,20 @@
         return { ok: true, value: num, raw: String(raw) };
       }
 
+      if (colDef.type === 'select') {
+        const strVal = raw === null || raw === undefined ? '' : String(raw);
+        if (colDef.allow_empty === false && strVal.trim() === '') {
+          return { ok: false, raw: strVal, reason: `${colLabel} requires a selection.` };
+        }
+        if (Array.isArray(colDef.choices) && strVal !== '') {
+          const allowed = colDef.choices.map(c => String(c));
+          if (!allowed.includes(strVal)) {
+            return { ok: false, raw: strVal, reason: `${colLabel} must be one of: ${allowed.join(', ')}.` };
+          }
+        }
+        return { ok: true, value: strVal, raw: strVal };
+      }
+
       if (colDef.type === 'character') {
         const strVal = raw === null || raw === undefined ? '' : String(raw);
         if (colDef.allow_empty === false && strVal.trim() === '') {
@@ -1102,8 +1141,11 @@
       }
     }
 
-    emitAdjusted(label, rawValue, adjustedValue) {
-      if (!this.notifyAdjust) return;
+    emitAdjusted(label, rawValue, adjustedValue, colDef) {
+      const shouldNotify = (colDef && colDef.notify_on_correction !== undefined && colDef.notify_on_correction !== null)
+        ? Boolean(colDef.notify_on_correction)
+        : this.notifyAdjust;
+      if (!shouldNotify) return;
       if (window.Shiny && typeof window.Shiny.setInputValue === 'function') {
         window.Shiny.setInputValue('__bw_client_adjusted', {
           id: this.id,
@@ -1113,6 +1155,61 @@
           reason: `Adjusted ${label} from ${rawValue} to ${adjustedValue}.`,
           nonce: String(Date.now()) + '_' + String(Math.random())
         }, { priority: 'event' });
+      }
+    }
+
+    applyServerCellResult(msg) {
+      if (!msg || !msg.col) return;
+      const col = String(msg.col);
+      const stepId = msg.step_id;
+      const cellKey = `${stepId}:${col}`;
+      const pending = this.pendingCellEdits.get(cellKey);
+      if (pending && msg.nonce && pending.nonce !== msg.nonce) {
+        return;
+      }
+      this.pendingCellEdits.delete(cellKey);
+
+      let rIdx = (stepId !== undefined && stepId !== null)
+        ? this.rows.findIndex(r => String(r._step_id) === String(stepId))
+        : -1;
+      if (rIdx < 0 && msg.row_index !== undefined && msg.row_index !== null) {
+        const candidate = Number(msg.row_index) - 1;
+        if (Number.isInteger(candidate) && candidate >= 0 && candidate < this.rows.length) {
+          rIdx = candidate;
+        }
+      }
+      if (rIdx < 0 || !this.rows[rIdx]) return;
+
+      const colDef = this.schema[col] || {};
+      const domInput = (pending && pending.target && pending.target.isConnected)
+        ? pending.target
+        : (this.tbodyEl ? this.tbodyEl.querySelector(`[data-index="${rIdx}"][data-col="${col}"]`) : null);
+      if (domInput) domInput.classList.remove('bw-cell-validating');
+
+      if (msg.ok) {
+        const newVal = (colDef.type === 'numeric' && msg.value !== null && msg.value !== undefined)
+          ? Number(msg.value)
+          : msg.value;
+        this.rows[rIdx][col] = newVal;
+        if (domInput) {
+          domInput.value = (colDef.type === 'numeric' && newVal !== null && newVal !== undefined)
+            ? String(Number(newVal))
+            : String(newVal === null || newVal === undefined ? '' : newVal);
+        }
+        this.updateToolbarState();
+        this.notifyShiny();
+        return;
+      }
+
+      const cachedRow = this.lastValidRows[rIdx] || {};
+      const resetVal = cachedRow[col] !== undefined
+        ? cachedRow[col]
+        : (msg.reset_value !== undefined && msg.reset_value !== null ? msg.reset_value : (colDef.default !== undefined ? colDef.default : ''));
+      this.rows[rIdx][col] = resetVal;
+      if (domInput) {
+        domInput.value = (colDef.type === 'numeric' && resetVal !== null && resetVal !== undefined)
+          ? String(Number(resetVal))
+          : String(resetVal === null || resetVal === undefined ? '' : resetVal);
       }
     }
 
@@ -1183,6 +1280,19 @@
         const instance = instances.get(widgetEl);
         if (instance) {
           instance.setValue(message.rows || message.value);
+        }
+      }
+    }
+  });
+
+  // Handle server-side per-cell validation result for custom column validate_fun(cell)
+  Shiny.addCustomMessageHandler('bindableTable_cellResult', function(message) {
+    if (message && message.id) {
+      const widgetEl = document.getElementById(message.id);
+      if (widgetEl) {
+        const instance = instances.get(widgetEl);
+        if (instance) {
+          instance.applyServerCellResult(message);
         }
       }
     }

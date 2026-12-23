@@ -243,10 +243,10 @@ shinyApp(ui, server)
 | `validate_fun` value | Meaning | Applies to |
 | :--- | :--- | :--- |
 | `NULL` (default) | Declarative bounds/regex only (`min`, `max`, `allow_na`, `allow_empty`, `pattern`, `choices`, `columns`) | All widgets |
-| `"clamp"` | Built-in keyword shorthand; clamps numeric inputs/table columns to `min`/`max` using `eps` (or `step`) and sets `invalid_action = "clamp"` | `numericInput2()`, `sliderInput2()`, `bindableTableInput()`, `bw_rule()`, `validate_input()` |
-| `bw_clamp(...)` / `bw_range(...)` | Helper factories returning clamping or strict open/closed range closures | Numeric / slider / `bw_rule()` |
-| `bw_rule(...)` | Prebuilt declarative rule bundle | All `*Input2()` / `validate_input()` |
-| `function(x)` | Custom R validator returning `TRUE`, `FALSE` or `"error message"` (string rejection), `bw_adjusted(new_val, message = ...)` (rewrite value + optional toast if `notify_on_correction = TRUE`), or (numeric) a finite replacement number | All widgets (`x` is the coerced scalar or `data.table`) |
+| `"clamp"` | Built-in keyword shorthand; clamps numeric inputs/table columns to `min`/`max` using `eps` (or `step`) and sets `invalid_action = "clamp"` | `numericInput2()`, `sliderInput2()`, `bindableTableInput()` (table or per-column), `bw_rule()`, `validate_input()` |
+| `bw_clamp(...)` / `bw_range(...)` | Helper factories returning clamping or strict open/closed range closures | Numeric / slider / table columns / `bw_rule()` |
+| `bw_rule(...)` | Prebuilt declarative rule bundle | All `*Input2()` / `columns` / `validate_input()` |
+| `function(x)` | Custom R validator returning `TRUE`, `FALSE` or `"error message"` (string rejection), `bw_adjusted(new_val, message = ...)` (rewrite value + optional toast if `notify_on_correction = TRUE`), or (numeric) a finite replacement number | All widgets (`x` is the coerced scalar input or edited table cell value) |
 
 ```r
 # Open lower bound (> 0) up to 80 using shorthand clamping
@@ -261,15 +261,22 @@ sliderInput2("ratio_slider", "Ratio", value = 1, min = ">0", max = 5,
 # Explicit non-uniform slider stops
 sliderInput2("gain_steps", "Gain", value = 1, values = c(0.1, 0.5, 1, 2, 5, 10))
 
-# Validated bindableTableInput with open/closed column bounds and blur commit
+# Validated bindableTableInput with per-column rules & custom cell validate_fun
 bindableTableInput(
   "protocol_steps",
-  data = data.frame(position = c(0, 50), speed = c(10, 40)),
+  data = data.frame(name = c("Step 1", "Step 2"), position = c(0, 50), speed = c(10, 40)),
   columns = list(
+    name     = list(type = "character", validate_fun = function(x) {
+      s <- trimws(x)
+      if (!nzchar(s)) return("Step name cannot be blank.")
+      if (!identical(s, x)) return(bw_adjusted(s, "Trimmed whitespace."))
+      TRUE
+    }),
     position = list(type = "numeric", min = 0, max = 100),
-    speed    = list(type = "numeric", min = ">0", max = 100)
+    speed    = list(type = "numeric", validate_fun = bw_range(">0", 100))
   ),
   updateOn = "blur",
+  notify_on_correction = TRUE,
   invalid_action = "modal"
 )
 ```
