@@ -15,7 +15,7 @@ textInput2(
   bind = TRUE,
   validate = TRUE,
   validate_fun = NULL,
-  updateOn = c("change", "blur"),
+  updateOn = c("blur", "change"),
   debounce_ms = NULL,
   allow_empty = TRUE,
   pattern = NULL,
@@ -66,8 +66,8 @@ Accepts four forms:
     or (for numeric/slider inputs) a finite replacement number.
 }}
 
-\item{updateOn}{Commit trigger: `"change"` (default) or `"blur"` (commit only on
-`Enter`, `Tab`, or moving focus out of the field).}
+\item{updateOn}{Commit trigger: `"blur"` (default; commit only on
+`Enter`, `Tab`, or moving focus out of the field) or `"change"` (debounced keystroke commits).}
 
 \item{debounce_ms}{Optional custom debounce delay in milliseconds (e.g. `800`, or `0` for
 immediate updates). When supplied, BindableWidgets bypasses Shiny's 250 ms internal

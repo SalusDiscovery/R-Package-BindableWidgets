@@ -340,7 +340,7 @@ bw_range <- function(min = -Inf,
 #'   a value to a replacement value (default \code{FALSE}).
 #' @param on_invalid Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list
 #'   with \code{id}, \code{label}, \code{raw_value}, \code{reset_value}, \code{message}, and \code{source}.
-#' @param updateOn Commit trigger for supported inputs: \code{"change"} or \code{"blur"} (Enter, Tab, or click-away).
+#' @param updateOn Commit trigger for supported inputs: \code{"blur"} (Enter, Tab, or click-away; default for widgets) or \code{"change"}.
 #' @param debounce_ms Optional custom debounce delay in milliseconds for text, numeric, and slider inputs.
 #'   When supplied for text/numeric inputs, BindableWidgets bypasses Shiny's internal 250 ms timer and
 #'   validates before committing after \code{debounce_ms} ms of inactivity (e.g., \code{800}, or \code{0}
@@ -1128,7 +1128,7 @@ validate_settings <- function(values,
                                           bind = TRUE,
                                           validate = TRUE,
                                           validate_fun = NULL,
-                                          updateOn = c("change", "blur"),
+                                          updateOn = c("blur", "change"),
                                           debounce_ms = NULL,
                                           finite = TRUE,
                                           allow_na = FALSE,
@@ -1149,7 +1149,7 @@ validate_settings <- function(values,
     }
     updateOn <- match.arg(updateOn, c("change", "blur"))
   } else {
-    updateOn <- "change"
+    updateOn <- "blur"
   }
 
   min_spec <- .parse_bound_spec(min, default_inclusive = min_inclusive, side = "min")

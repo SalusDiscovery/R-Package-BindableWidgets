@@ -50,7 +50,10 @@
 
   function triggerShinyCommit(el) {
     if (window.jQuery) {
+      window.jQuery(el).triggerHandler('change.textInputBinding');
+      window.jQuery(el).triggerHandler('change.numberInputBinding');
       window.jQuery(el).triggerHandler('blur.textInputBinding');
+      window.jQuery(el).triggerHandler('blur.numberInputBinding');
     } else {
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
@@ -401,7 +404,10 @@
     const el = event.target;
     if (!el || (!isValidated(el) && el.getAttribute('data-bw-trigger') !== 'debounced')) return;
     if (event.key !== 'Enter') return;
-    enforceOnEvent(el, event);
+    const ok = enforceOnEvent(el, event);
+    if (ok && (el.getAttribute('data-update-on') === 'blur' || el.getAttribute('data-bw-trigger') === 'debounced')) {
+      triggerShinyCommit(el);
+    }
   }, true);
 
   document.addEventListener('blur', function(event) {

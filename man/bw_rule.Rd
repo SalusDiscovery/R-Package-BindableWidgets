@@ -71,7 +71,7 @@ a value to a replacement value (default \code{FALSE}).}
 \item{on_invalid}{Optional callback \code{function(info)} invoked on rejection, where \code{info} is a list
 with \code{id}, \code{label}, \code{raw_value}, \code{reset_value}, \code{message}, and \code{source}.}
 
-\item{updateOn}{Commit trigger for supported inputs: \code{"change"} or \code{"blur"} (Enter, Tab, or click-away).}
+\item{updateOn}{Commit trigger for supported inputs: \code{"blur"} (Enter, Tab, or click-away; default for widgets) or \code{"change"}.}
 
 \item{debounce_ms}{Optional custom debounce delay in milliseconds for text, numeric, and slider inputs.
 When supplied for text/numeric inputs, BindableWidgets bypasses Shiny's internal 250 ms timer and

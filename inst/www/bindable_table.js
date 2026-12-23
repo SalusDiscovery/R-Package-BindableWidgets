@@ -31,7 +31,7 @@
       this.validateEnabled = element.getAttribute('data-bw-validate') !== '0';
       this.tableLabel = element.getAttribute('data-bw-label') || this.id || 'Table';
       this.invalidAction = element.getAttribute('data-bw-invalid-action') || 'modal';
-      this.updateOn = element.getAttribute('data-bw-update-on') || 'change';
+      this.updateOn = element.getAttribute('data-bw-update-on') || 'blur';
       const rawDeb = element.getAttribute('data-bw-debounce-ms');
       this.debounceMs = (rawDeb !== null && rawDeb !== '' && Number.isFinite(Number(rawDeb))) ? Math.max(0, Number(rawDeb)) : null;
       this.notifyAdjust = element.getAttribute('data-bw-notify-adjust') === '1';
@@ -587,6 +587,7 @@
       this.container.addEventListener('blur', (e) => {
         const target = e.target;
         if (!target || (!target.classList.contains('bindable-input') && !target.classList.contains('bindable-repeat-input'))) return;
+        if (target.classList.contains('bw-cell-validating')) return;
         clearCellTimer(target);
         commitCell(target, false);
       }, true);
@@ -612,19 +613,18 @@
         const target = e.target;
         if (!target || (!target.classList.contains('bindable-input') && !target.classList.contains('bindable-repeat-input'))) return;
 
-        if (this.debounceMs !== null) {
-          clearCellTimer(target);
-          const timer = setTimeout(() => {
-            this.debounceTimers.delete(target);
-            commitCell(target, false);
-          }, this.debounceMs);
-          this.debounceTimers.set(target, timer);
+        // With updateOn = "blur" and no explicit debounce_ms, wait strictly for Enter, Tab, or focus-out
+        // so typing multi-digit values (e.g. "110") never overwrites lastValidRows mid-edit.
+        if (this.updateOn === 'blur' && this.debounceMs === null) {
           return;
         }
-        if (this.updateOn === 'blur') {
-          return;
-        }
-        commitCell(target, true);
+        clearCellTimer(target);
+        const waitMs = (this.debounceMs !== null) ? Math.max(0, this.debounceMs) : 250;
+        const timer = setTimeout(() => {
+          this.debounceTimers.delete(target);
+          commitCell(target, false);
+        }, waitMs);
+        this.debounceTimers.set(target, timer);
       });
 
       // HTML5 Drag and Drop Row & Group Reordering

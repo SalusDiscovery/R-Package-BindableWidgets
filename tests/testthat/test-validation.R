@@ -516,3 +516,17 @@ test_that("bindableTableInput supports per-column custom validate_fun(cell), sel
 
   clear_registry()
 })
+
+test_that("numericInput2, textInput2, bindableTableInput, and validate_input default to updateOn = 'blur'", {
+  clear_registry()
+  w_num <- numericInput2("def_num", "Default Num", value = 10, min = 0, max = 100)
+  w_txt <- textInput2("def_txt", "Default Txt", value = "abc")
+  w_tbl <- bindableTableInput("def_tbl", data = data.frame(a = 1), columns = list(a = list(type = "numeric", min = 0, max = 100)))
+
+  expect_true(grepl('data-update-on="blur"', as.character(w_num), fixed = TRUE))
+  expect_true(grepl('data-update-on="blur"', as.character(w_txt), fixed = TRUE))
+  expect_true(grepl('data-bw-update-on="blur"', as.character(w_tbl), fixed = TRUE))
+  expect_equal(get_registered_rules()$def_num$updateOn, "blur")
+  expect_equal(get_registered_rules()$def_tbl$updateOn, "blur")
+  clear_registry()
+})

@@ -35,8 +35,8 @@
 #'       \code{\link{bw_adjusted}(new_val, message = ...)} (accept and rewrite to \code{new_val}),
 #'       or (for numeric/slider inputs) a finite replacement number.
 #'   }
-#' @param updateOn Commit trigger: `"change"` (default) or `"blur"` (commit only on
-#'   `Enter`, `Tab`, or moving focus out of the field).
+#' @param updateOn Commit trigger: `"blur"` (default; commit only on
+#'   `Enter`, `Tab`, or moving focus out of the field) or `"change"` (debounced keystroke commits).
 #' @param debounce_ms Optional custom debounce delay in milliseconds (e.g. `800`, or `0` for
 #'   immediate updates). When supplied, BindableWidgets bypasses Shiny's 250 ms internal
 #'   debouncer, manages timing in JS, and validates before committing.
@@ -100,7 +100,7 @@ numericInput2 <- function(inputId,
                           bind = TRUE,
                           validate = TRUE,
                           validate_fun = NULL,
-                          updateOn = c("change", "blur"),
+                          updateOn = c("blur", "change"),
                           debounce_ms = NULL,
                           min_inclusive = TRUE,
                           max_inclusive = TRUE,
@@ -208,7 +208,7 @@ textInput2 <- function(inputId,
                        bind = TRUE,
                        validate = TRUE,
                        validate_fun = NULL,
-                       updateOn = c("change", "blur"),
+                       updateOn = c("blur", "change"),
                        debounce_ms = NULL,
                        allow_empty = TRUE,
                        pattern = NULL,

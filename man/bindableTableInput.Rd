@@ -19,7 +19,7 @@ bindableTableInput(
   bind = TRUE,
   validate = TRUE,
   validate_fun = NULL,
-  updateOn = c("change", "blur"),
+  updateOn = c("blur", "change"),
   debounce_ms = NULL,
   eps = NULL,
   fallback = NULL,
@@ -75,8 +75,8 @@ and optional `validate_fun` via [bind_validators()] / [bind_all_settings()].}
 (clamps bounded numeric columns automatically). Custom \code{function(x)} validators are
 cell-scoped and must be attached per column inside \code{columns}.}
 
-\item{updateOn}{Commit trigger: `"change"` (default) or `"blur"` (commit only on
-`Enter`, `Tab`, or moving focus out of the field).}
+\item{updateOn}{Commit trigger: `"blur"` (default; commit only on
+`Enter`, `Tab`, or moving focus out of the field) or `"change"` (debounced keystroke commits).}
 
 \item{debounce_ms}{Optional custom debounce delay in milliseconds (e.g. `800`, or `0` for
 immediate updates). When supplied, BindableWidgets bypasses Shiny's 250 ms internal
