@@ -1457,7 +1457,9 @@ validate_input <- function(widget,
   }
   fmt_val <- function(v) {
     if (is.null(v) || length(v) == 0) return("<empty>")
+    if (is.data.frame(v)) return(sprintf("<%d valid table row(s)>", nrow(v)))
     if (length(v) == 1L && is.na(v)) return("NA")
+    if (is.character(v) && length(v) == 1L && !nzchar(v)) return("<empty>")
     paste(as.character(v), collapse = ", ")
   }
 
@@ -1629,11 +1631,31 @@ bind_validators <- function(session,
       if (is.null(payload) || is.null(payload$id)) return()
 
       cid <- as.character(payload$id)
+      col_id <- if (!is.null(payload$col)) as.character(payload$col) else NULL
       crule <- get_registered_rules(input_rules)[[cid]]
       cmeta <- get_registered_meta()[[cid]]
       ctype <- get_registered_types(input_types)[[cid]] %||% "numeric"
+      col_def <- if (!is.null(crule) && !is.null(col_id) && !is.null(crule$columns)) crule$columns[[col_id]] else NULL
+      is_table_cell <- ctype %in% c("table", "bindable_table")
 
-      reset_val <- if (!is.null(payload$reset_value) && nzchar(as.character(payload$reset_value))) {
+      reset_val <- if (is_table_cell) {
+        if (!is.null(payload$reset_value)) {
+          if (identical(col_id, "_repeats")) {
+            suppressWarnings(as.integer(payload$reset_value))
+          } else if (!is.null(col_def)) {
+            ct <- col_def$type %||% "character"
+            if (identical(ct, "numeric")) suppressWarnings(as.numeric(payload$reset_value))
+            else if (identical(ct, "logical")) isTRUE(payload$reset_value) || identical(tolower(as.character(payload$reset_value)), "true")
+            else as.character(payload$reset_value)
+          } else {
+            payload$reset_value
+          }
+        } else if (!is.null(col_def) && !is.null(col_def$default)) {
+          col_def$default
+        } else {
+          .resolve_reset_value(cid, last_valid, crule, cmeta, ctype)
+        }
+      } else if (!is.null(payload$reset_value) && (identical(ctype, "text") || nzchar(as.character(payload$reset_value)))) {
         .coerce_by_type(payload$reset_value, ctype)
       } else {
         .resolve_reset_value(cid, last_valid, crule, cmeta, ctype)
@@ -1641,14 +1663,20 @@ bind_validators <- function(session,
 
       info <- list(
         id = cid,
+        col = col_id,
+        row_index = payload$row_index,
         label = payload$label %||% (if (!is.null(crule)) crule$label else NULL) %||% (if (!is.null(cmeta)) cmeta$label else cid),
         raw_value = payload$raw_value,
         reset_value = reset_val,
         message = payload$reason %||% "Invalid input value.",
         source = "client"
       )
-      action <- payload$action %||% (if (!is.null(crule)) crule$invalid_action else NULL) %||% default_invalid_action
+      action <- payload$action %||% (if (!is.null(col_def)) col_def$invalid_action else NULL) %||%
+        (if (!is.null(crule)) crule$invalid_action else NULL) %||% default_invalid_action
       .show_validation_feedback(session, action, info)
+      if (!is.null(col_def) && is.function(col_def$on_invalid)) {
+        tryCatch(col_def$on_invalid(info), error = function(e) warning("Column `on_invalid` callback failed: ", e$message))
+      }
       .invoke_invalid_hooks(crule, on_invalid, info)
     }, ignoreInit = FALSE)
 

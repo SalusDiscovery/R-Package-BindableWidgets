@@ -497,7 +497,7 @@
               const prevRow = this.lastValidRows.find(r => String(r._group_id) === String(gid));
               const fallbackReps = prevRow ? Math.max(1, parseInt(prevRow._repeats, 10) || 1) : 1;
               target.value = fallbackReps;
-              this.emitInvalid(`${this.tableLabel} (Repeats)`, rawStr || 'NA', fallbackReps, 'Repeat count must be between 1 and 999.');
+              this.emitInvalid(`${this.tableLabel} (Repeats)`, rawStr || 'NA', fallbackReps, 'Repeat count must be between 1 and 999.', { col: '_repeats' });
               return;
             }
           }
@@ -564,7 +564,13 @@
         const resetVal = cachedRow[col] !== undefined ? cachedRow[col] : (colDef.default !== undefined ? colDef.default : '');
         this.rows[idx][col] = resetVal;
         target.value = colDef.type === 'numeric' ? Number(resetVal) : String(resetVal || '');
-        this.emitInvalid(`${this.tableLabel}: ${colDef.name || col} (Row ${idx + 1})`, vRes.raw, resetVal, vRes.reason);
+        this.emitInvalid(
+          `${this.tableLabel}: ${colDef.name || col} (Row ${idx + 1})`,
+          vRes.raw,
+          resetVal,
+          vRes.reason,
+          { col: col, row_index: idx + 1, action: colDef.invalid_action || this.invalidAction }
+        );
       };
 
       const clearCellTimer = (target) => {
@@ -1125,18 +1131,22 @@
       return { ok: true, value: raw, raw: raw };
     }
 
-    emitInvalid(label, rawValue, resetValue, reason) {
+    emitInvalid(label, rawValue, resetValue, reason, meta) {
+      const extra = meta || {};
+      const action = extra.action || this.invalidAction;
       if (window.Shiny && typeof window.Shiny.setInputValue === 'function') {
         window.Shiny.setInputValue('__bw_client_invalid', {
           id: this.id,
+          col: extra.col !== undefined ? extra.col : null,
+          row_index: extra.row_index !== undefined ? extra.row_index : null,
           label: label,
           raw_value: rawValue,
           reset_value: resetValue,
           reason: reason,
-          action: this.invalidAction,
+          action: action,
           nonce: String(Date.now()) + '_' + String(Math.random())
         }, { priority: 'event' });
-      } else if (this.invalidAction === 'modal' || this.invalidAction === 'notify') {
+      } else if (action === 'modal' || action === 'notify') {
         window.alert(`${reason} Restored to ${resetValue}.`);
       }
     }

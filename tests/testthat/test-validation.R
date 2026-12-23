@@ -530,3 +530,71 @@ test_that("numericInput2, textInput2, bindableTableInput, and validate_input def
   expect_equal(get_registered_rules()$def_tbl$updateOn, "blur")
   clear_registry()
 })
+
+test_that("__bw_client_invalid preserves scalar reset_value for bindableTableInput cells", {
+  clear_registry()
+  hooks <- list()
+  col_hooks <- list()
+  bindableTableInput(
+    "act_tbl",
+    data = data.frame(name = c("Init", "End"), position = c(0, 90), stringsAsFactors = FALSE),
+    columns = list(
+      name = list(type = "character", allow_empty = FALSE),
+      position = list(type = "numeric", min = 0, max = 100, on_invalid = function(info) col_hooks <<- c(col_hooks, list(info)))
+    ),
+    invalid_action = "revert",
+    on_invalid = function(info) hooks <<- c(hooks, list(info))
+  )
+
+  shiny::testServer(function(input, output, session) {
+    bind_validators(session, input, default_invalid_action = "revert")
+  }, {
+    session$setInputs(`__bw_client_invalid` = list(
+      id = "act_tbl",
+      col = "position",
+      row_index = 2L,
+      label = "Actuator: Position (%) (Row 2)",
+      raw_value = 110,
+      reset_value = 90,
+      reason = "Position (%) (Row 2) must be <= 100 (got 110).",
+      action = "revert",
+      nonce = "c1"
+    ))
+    session$flushReact()
+    expect_equal(length(hooks), 1L)
+    expect_equal(hooks[[1]]$reset_value, 90)
+    expect_equal(hooks[[1]]$raw_value, 110)
+    expect_equal(length(col_hooks), 1L)
+    expect_equal(col_hooks[[1]]$reset_value, 90)
+
+    # Empty-string character reset_value must stay "" (not dump entire table)
+    session$setInputs(`__bw_client_invalid` = list(
+      id = "act_tbl",
+      col = "name",
+      row_index = 1L,
+      label = "Actuator: name (Row 1)",
+      raw_value = "   ",
+      reset_value = "",
+      reason = "name (Row 1) cannot be empty.",
+      action = "revert",
+      nonce = "c2"
+    ))
+    session$flushReact()
+    expect_equal(length(hooks), 2L)
+    expect_identical(hooks[[2]]$reset_value, "")
+
+    # Table cell fallback even without col metadata still preserves scalar numeric 0
+    session$setInputs(`__bw_client_invalid` = list(
+      id = "act_tbl",
+      label = "Actuator: Position (%) (Row 1)",
+      raw_value = 105,
+      reset_value = 0,
+      reason = "Position (%) (Row 1) must be <= 100 (got 105).",
+      action = "revert",
+      nonce = "c3"
+    ))
+    session$flushReact()
+    expect_equal(hooks[[3]]$reset_value, 0)
+  })
+  clear_registry()
+})
